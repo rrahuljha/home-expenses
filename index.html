@@ -1,0 +1,35 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Home expenses</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; form-action 'none'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#1f6fc9">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+:root{color-scheme:light dark}
+body{margin:0;background:#f9f9f9;color:#191919;font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.hx-setup{max-width:480px;margin:0 auto;padding:24px 18px}
+.hx-setup h1{font-size:24px;line-height:1.2;margin:0 0 8px}
+.hx-setup label{display:block;font-weight:600;margin:20px 0 6px}
+.hx-setup input{box-sizing:border-box;width:100%;font:inherit;padding:12px;border:1px solid #8a8a8a;border-radius:10px;background:#fff;color:#191919}
+.hx-setup button{width:100%;margin-top:12px;padding:13px;border:0;border-radius:10px;background:#1f6fc9;color:#fff;font:600 16px/1.2 system-ui,sans-serif}
+.hx-setup button:disabled{opacity:.5}
+.hx-setup .msg{margin-top:12px;min-height:22px}
+@media (prefers-color-scheme:dark){body{background:#0b0b0b;color:#efefef}.hx-setup input{background:#191919;color:#efefef}}
+#hx-bar{font-size:14px;padding:10px 14px;border-radius:10px;margin:0 0 12px;background:var(--grid,#e7e7e7);color:var(--ink,#191919)}
+#hx-wait .hx-item{border-top:1px solid var(--grid,#e7e7e7);padding:10px 0;margin-top:10px;overflow-wrap:anywhere;white-space:pre-line}
+#hx-wait .btn{margin-top:8px;padding:8px 14px}
+</style>
+</head>
+<body>
+<noscript>This page needs JavaScript.</noscript>
+<div id="root"></div>
+<script src="app.js"></script>
+</body>
+</html>
