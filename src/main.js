@@ -20,7 +20,15 @@
   const today = () => { const d = new Date(); return d.getFullYear() + '-' + ('0' + (d.getMonth() + 1)).slice(-2) + '-' + ('0' + d.getDate()).slice(-2); };
   const thisMonth = () => today().slice(0, 7);
   const newBatch = () => 'b' + Date.now().toString(36) + [...crypto.getRandomValues(new Uint8Array(6))].map(b => (b % 36).toString(36)).join('');
-  function useBase(data) { base = data; seen = null; R.use(data.cats); }
+  // The sheet's numbers come in two parts: "data" with the last months, renewed at every contact, and "old" with everything before.
+  // The old part is sent again only when something in it changed. The phone tells which one it has by its mark.
+  let old = null;
+  function useBase(data) {
+    const past = old || { rows: [], limits: {} }, cut = data.cut || '';
+    base = Object.assign({}, data, { rows: past.rows.filter(r => r[1].slice(0, 7) < cut).concat(data.rows), limits: Object.assign({}, past.limits, data.limits) });
+    seen = null;
+    R.use(data.cats);
+  }
   function saveOps() { seen = null; write('ops', ops); }
 
   // The expenses as they will be once everything is sent.
@@ -48,7 +56,7 @@
   // Fails only when there was no proper answer. An answer with { error } is still an answer.
   function post(fn, args, link) {
     const to = link || read('link', null), stop = new AbortController(), timer = setTimeout(() => stop.abort(), WAIT);
-    return fetch(to.url, { method: 'POST', body: JSON.stringify({ fn, args: [to.key, ...args], lean: true }), credentials: 'omit', signal: stop.signal })
+    return fetch(to.url, { method: 'POST', body: JSON.stringify({ fn, args: [to.key, ...args], lean: true, have: old && !link ? old.mark : '' }), credentials: 'omit', signal: stop.signal })
       .then(r => r.text()).then(t => {
         const r = JSON.parse(t);
         reached = true;
@@ -58,9 +66,11 @@
   }
   function take(r) {
     if (!r.data || base && base.at > r.at) return;
-    const data = Object.assign(r.data, { at: r.at });
+    const data = Object.assign(r.data, { at: r.at }), full = !!(data.old && data.old.rows);
+    if (full) old = data.old;
+    if (data.old) data.old = { mark: data.old.mark };
     useBase(data);
-    try { write('data', data); } catch (e) { toast('This phone is low on space, so the app may not open offline.'); }
+    try { if (full) write('old', old); write('data', data); } catch (e) { toast('This phone is low on space, so the app may not open offline.'); }
   }
   const isDead = text => /link no longer works/i.test(text);
 
@@ -263,16 +273,17 @@
   function monthSheet() {
     const { months } = view(), now = thisMonth(), last = R.shift_(now, 1), box = h('div');
     const years = [...new Set(Object.keys(months).concat(now, ui.month).filter(m => m <= last).map(m => m.slice(0, 4)))].sort();
-    const go = m => { d.close(); Object.assign(ui, { month: m, q: '' }); render(true); };
+    const go = m => { d.close(); Object.assign(ui, { month: m, q: '', span: 'month' }); render(true); };
+    const goYear = year => { d.close(); open('insights'); Object.assign(ui, { month: year === now.slice(0, 4) ? now : year + ui.month.slice(4), span: 'year' }); render(true); };
     const draw = year => {
       const sum = m => R.sum_(months[m] || []), all = Array.from({ length: 12 }, (_, i) => year + '-' + ('0' + (i + 1)).slice(-2)), total = all.reduce((t, m) => t + sum(m), 0);
       const chip = (words, on, onclick) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(on), onclick }, words);
-      box.replaceChildren(h('div', { class: 'chips' }, years.length > 1 ? years.map(y => chip(y, y === year, () => draw(y))) : [chip('This month', ui.month === now, () => go(now)), chip('Last month', ui.month === R.shift_(now, -1), () => go(R.shift_(now, -1)))]),
+      box.replaceChildren(...[h('div', { class: 'chips' }, years.length > 1 ? years.map(y => chip(y, y === year, () => draw(y))) : [chip('This month', ui.month === now, () => go(now)), chip('Last month', ui.month === R.shift_(now, -1), () => go(R.shift_(now, -1)))]),
         h('p', { class: 'sub yr', role: 'status' }, total ? whole(total) + ' spent in ' + year : 'Nothing written down in ' + year),
         h('div', { class: 'mths' }, all.map(m => h('button', { type: 'button', class: 'mon' + (m === now ? ' now' : ''), 'aria-pressed': String(m === ui.month), 'aria-label': R.monthName_(m) + (months[m] ? ', ' + whole(sum(m)) : ', nothing'), disabled: m > last, onclick: () => go(m) },
-          h('b', {}, R.MON[Number(m.slice(5)) - 1]), h('span', { class: 'num' }, months[m] ? R.short_(sum(m)) : '–')))));
+          h('b', {}, R.MON[Number(m.slice(5)) - 1]), h('span', { class: 'num' }, months[m] ? R.short_(sum(m)) : '–')))), total > 0 && button('btn quiet all', 'See all of ' + year, () => goYear(year))].filter(Boolean));
     };
-    const d = sheet('Pick a month', box, ui.month !== now && years.length > 1 && button('btn quiet', 'Back to this month', () => go(now)));
+    const d = sheet('Pick a month or year', box, ui.month !== now && years.length > 1 && button('btn quiet', 'Back to this month', () => go(now)));
     draw(ui.month.slice(0, 4));
   }
   function pill() {
@@ -284,7 +295,7 @@
 
   function row(r, opt) {
     // The category leads, and what was typed goes below it. A long name is cut short, never what comes after it.
-    const more = [base.people.length > 1 || r.who !== base.me ? r.who : '', r.guess && !r.wait ? 'Check category' : ''].filter(Boolean);
+    const more = [opt === 'date' ? R.dayLabel_(r.date) : '', base.people.length > 1 || r.who !== base.me ? r.who : '', r.guess && !r.wait ? 'Check category' : ''].filter(Boolean);
     const main = [tile(r.cat), h('span', { class: 't' }, h('b', {}, r.cat + (r.guess ? '?' : '')), h('span', { class: 'sub' }, r.auto && !r.wait && icon('repeat', true), h('span', { class: 'cut' }, r.item),
       more.length > 0 && h('span', {}, '· ' + more.join(' · ')), r.wait && [h('span', {}, '·'), icon('clock', true), h('span', {}, 'Waiting to send')])),
       h('span', { class: 'a num' + (r.amt < 0 ? ' good' : '') }, r.amt < 0 ? rs(-r.amt) + ' back' : rs(r.amt))];
@@ -375,29 +386,157 @@
   }
 
   // ---------- Insights ----------
+  // The order follows the questions people ask: how am I doing, where did it go, what changed, and then the details.
+  const billed = r => r.auto || R.isBill(r.cat);
+  // What a person can steer from day to day: no bills, and no big one-time buys.
+  const everyday = r => !billed(r) && r.amt < R.BIG;
+  const upTo = (rows, last) => rows.filter(r => r.date <= last);
+  const share = (v, total) => total > 0 && v >= 0 ? (v / total < .01 && v > 0 ? 'under 1%' : Math.round(v / total * 100) + '%') : '';
+  const seeCat = k => { const m = ui.month; open('list'); Object.assign(ui, { cat: k, month: m }); render(); };
+  const part = (title, words, ...kids) => h('section', {}, h('h2', {}, title), words && h('p', { class: 'sub' }, words), kids);
+  const fact = (value, words) => h('div', {}, h('b', { class: 'num' }, value), h('span', { class: 'sub' }, words));
+
   function insights() {
-    const c = sums(ui.month), L = c.L, { months } = view();
-    const cats = Object.keys(c.byCat).concat(L ? Object.keys(L.plan).filter(k => !(k in c.byCat)) : []).sort((a, b) => (c.byCat[b] || 0) - (c.byCat[a] || 0));
-    const max = Math.max(1, ...cats.map(k => Math.max(c.byCat[k] || 0, L && L.by[k] || 0)));
-    const catRow = k => {
-      const v = c.byCat[k] || 0, cap = L && L.plan[k] ? L.by[k] : null, over = cap !== null && v - cap > 0.004, fill = h('i', { class: over && 'over' }), mark = h('u'), bits = [];
+    const year = ui.span === 'year', set = span => () => { ui.span = span; render(true); };
+    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Period' }, [['month', 'Month'], ['year', 'Year']].map(([k, words]) => h('button', { type: 'button', 'aria-pressed': String((ui.span || 'month') === k), onclick: set(k) }, words)));
+    return [h('div', { class: 'top plain' }, year ? yearBar() : monthBar(), pill()), h('h1', { class: 'vh' }, 'Insights'), h('section', {}, seg), year ? insightsYear() : insightsMonth()];
+  }
+  function yearBar() {
+    const y = Number(ui.month.slice(0, 4)), now = Number(thisMonth().slice(0, 4));
+    const go = k => { const m = y + k + ui.month.slice(4); ui.month = m > thisMonth() ? thisMonth() : m; render(); };
+    return h('div', { class: 'month' }, iconButton('left', 'Previous year', () => go(-1)), h('button', { type: 'button', class: 'mth', 'aria-label': y + '. Pick another year or month', 'aria-haspopup': 'dialog', onclick: monthSheet }, String(y), icon('down', true)), iconButton('right', 'Next year', () => go(1), { disabled: y >= now }));
+  }
+
+  function insightsMonth() {
+    const c = sums(ui.month), { months } = view(), name = R.MONTH[Number(ui.month.slice(5)) - 1];
+    if (!c.cur.length) return empty('chart', 'Nothing in ' + name, 'Charts appear once this month has expenses. Tap the month at the top to look at another one.');
+    const seen = Math.max(1, c.elapsed), end = c.now ? today() : ui.month + '-31', plain = upTo(c.cur, end).filter(everyday), spentOn = new Set(plain.map(r => r.date));
+    const diff = c.then === null ? null : c.total - c.then, facts = [];
+    if (c.estimate !== null) facts.push(fact(whole(c.estimate), 'likely total at month end'));
+    else if (c.history.length && !c.now) facts.push(fact(whole(R.sum_(c.history.map(k => ({ amt: R.sum_(months[k]) / c.history.length })))), 'in a usual month'));
+    facts.push(fact(whole(R.sum_(plain) / seen), 'a day on everyday things'));
+    if (c.elapsed) facts.push(fact(many(seen - spentOn.size, 'day'), 'with no everyday spending'));
+    facts.push(fact(String(c.cur.length), c.cur.length === 1 ? 'expense' : 'expenses'));
+    // While a month is running, it is compared with the same days of the months before.
+    const usual = {};
+    c.history.forEach(k => months[k].filter(r => !c.now || r.day <= c.elapsed).forEach(r => { usual[r.cat] = (usual[r.cat] || 0) + r.amt / c.history.length; }));
+    return [
+      part(c.now ? 'This month' : name, '', h('div', { class: 'sum num' }, whole(c.total)), diff !== null && h('p', { class: 'cmp' }, change(diff), c.now ? ' than by this day last month' : ' than the month before'), h('div', { class: 'four' }, facts)),
+      where(c.byCat, c.total, c.L),
+      c.history.length > 0 && changed(R.group_(upTo(c.cur, end), 'cat'), usual, c.now ? 'Compared with these days in ' + (c.history.length === 1 ? 'the month before' : 'the last ' + c.history.length + ' months') : 'Compared with ' + (c.history.length === 1 ? 'the month before' : 'the average of the ' + c.history.length + ' months before')),
+      c.elapsed >= 2 && part('Running total', '', running(c)),
+      calendar(c, end),
+      bought(c.cur),
+      split(c.cur, c.total),
+      weekdays(R.shift_(ui.month, -2) + '-01', end, 'Everyday spending on an average day, over the last 3 months'),
+      trend(Array.from({ length: 12 }, (_, i) => R.shift_(ui.month, i - 11)), 'Month by month'),
+      biggest(c.cur), payers(c.cur, c.total)];
+  }
+
+  function insightsYear() {
+    const { rows } = view(), y = ui.month.slice(0, 4), before = String(Number(y) - 1), now = today(), isNow = y === now.slice(0, 4), end = isNow ? now : y + '-12-31';
+    const cur = rows.filter(r => r.date.slice(0, 4) === y), past = upTo(rows.filter(r => r.date.slice(0, 4) === before), before + end.slice(4)), done = upTo(cur, end), total = R.sum_(cur);
+    if (!cur.length) return empty('chart', 'Nothing in ' + y, 'No expenses are written down for this year.');
+    const byMonth = R.group_(cur, 'ym'), keys = Object.keys(byMonth).sort(), top = keys.slice().sort((a, b) => byMonth[b] - byMonth[a])[0];
+    // The month that is still running would pull the average down.
+    const ended = keys.filter(k => k < thisMonth()), full = ended.length ? ended : keys;
+    // A year that began halfway is measured from its first expense.
+    const start = done.reduce((t, r) => r.date < t ? r.date : t, end), days = Math.max(1, Math.round((Date.parse(end) - Date.parse(start)) / 864e5) + 1);
+    const fair = past.length && start.slice(5) <= '01-31' && past.some(r => r.date.slice(5, 7) === '01'), diff = R.sum_(done) - R.sum_(past);
+    return [
+      part(isNow ? 'This year' : y, '', h('div', { class: 'sum num' }, whole(total)), fair && h('p', { class: 'cmp' }, change(diff), isNow ? ' than by this day last year' : ' than the year before'),
+        h('div', { class: 'four' }, fact(whole(R.sum_(full.map(k => ({ amt: byMonth[k] }))) / full.length), 'in an average month'), fact(whole(byMonth[top]), 'in ' + R.MONTH[Number(top.slice(5)) - 1] + ', the highest'), fact(whole(R.sum_(done.filter(everyday)) / days), 'a day on everyday things'), fact(String(cur.length), cur.length === 1 ? 'expense' : 'expenses'))),
+      trend(Array.from({ length: 12 }, (_, i) => y + '-' + ('0' + (i + 1)).slice(-2)), 'Month by month'),
+      where(R.group_(cur, 'cat'), total, null),
+      fair && changed(R.group_(done, 'cat'), R.group_(past, 'cat'), isNow ? 'Compared with the same days last year' : 'Compared with the year before'),
+      bought(cur), split(cur, total), weekdays(start, end, 'Everyday spending on an average day ' + (isNow ? 'this year' : 'in ' + y)), biggest(cur), payers(cur, total)];
+  }
+
+  const change = diff => Math.abs(diff) < 1 ? h('b', {}, 'No more or less') : [icon(diff > 0 ? 'up' : 'dn', true), h('b', { class: 'num' }, whole(Math.abs(diff)) + (diff > 0 ? ' more' : ' less'))];
+
+  function where(byCat, total, L) {
+    const cats = Object.keys(byCat).concat(L ? Object.keys(L.plan).filter(k => !(k in byCat)) : []).sort((a, b) => (byCat[b] || 0) - (byCat[a] || 0));
+    const max = Math.max(1, ...cats.map(k => Math.max(byCat[k] || 0, L && L.by[k] || 0))), few = ui.all || cats.length <= 7 ? cats : cats.slice(0, 6), clean = cats.every(k => (byCat[k] || 0) >= 0);
+    const line = k => {
+      const v = byCat[k] || 0, cap = L && L.plan[k] ? L.by[k] : null, over = cap !== null && v - cap > 0.004, fill = h('i', { class: over && 'over' }), mark = h('u'), bits = [];
       fill.style.width = Math.max(0, v / max * 100) + '%';
-      if (cap !== null) { mark.style.left = Math.max(0, cap) / max * 100 + '%'; bits.push(over ? h('b', { class: 'bad' }, 'Over by ' + whole(v - cap)) : whole(cap - v) + ' left of ' + whole(cap)); }
-      if (c.usual[k] > 0) bits.push((bits.length ? ' · ' : '') + 'usually ' + whole(R.round100_(c.usual[k])));
-      return h('button', { type: 'button', class: 'cat', onclick: () => { open('list'); ui.cat = k; render(); } },
+      if (clean && v > 0) bits.push(share(v, total));
+      if (cap !== null) { mark.style.left = Math.max(0, cap) / max * 100 + '%'; bits.push(bits.length ? ' · ' : '', over ? h('b', { class: 'bad' }, 'Over by ' + whole(v - cap)) : whole(cap - v) + ' left of ' + whole(cap)); }
+      return h('button', { type: 'button', class: 'cat', onclick: () => ui.span === 'year' ? listSheet(k, view().rows.filter(r => r.cat === k && r.date.slice(0, 4) === ui.month.slice(0, 4))) : seeCat(k) },
         h('span', { class: 'l' }, tile(k, true), h('b', {}, k), h('span', { class: 'num' }, whole(v))), h('span', { class: 'track' }, fill, cap !== null && mark), bits.length > 0 && h('span', { class: 'sub' }, bits));
     };
-    const people = R.group_(c.cur, 'who'), big = c.cur.filter(r => !c.bill(r) && r.amt > 0).sort((a, b) => b.amt - a.amt).slice(0, 5);
-    const six = [-5, -4, -3, -2, -1, 0].map(k => R.shift_(ui.month, k));
-    return [h('div', { class: 'top plain' }, monthBar(), pill()), h('h1', { class: 'vh' }, 'Insights'),
-      !c.cur.length && empty('chart', 'Nothing to show yet', 'Charts appear once this month has expenses.'),
-      c.cur.length > 0 && Math.max(c.elapsed, 0) >= 2 && h('section', {}, h('h2', {}, 'Running total'), running(c)),
-      cats.length > 0 && h('section', {}, h('div', { class: 'head' }, h('h2', {}, 'By category'), button('lk', L ? 'Edit budgets' : 'Set budgets', () => open('more', 'cats'))), L && h('p', { class: 'sub' }, 'The line marks the budget.'), cats.map(catRow)),
-      six.filter(k => (months[k] || []).length).length > 1 && h('section', {}, h('h2', {}, 'Last 6 months'), bars(six, months)),
-      Object.keys(people).length > 1 && h('section', {}, h('h2', {}, 'Who paid'), Object.keys(people).sort((a, b) => people[b] - people[a]).map(p =>
-        h('div', { class: 'row' }, h('span', { class: 'tile' }, icon('user')), h('span', { class: 't' }, h('b', {}, p)), h('span', { class: 'a num' }, whole(people[p]))))),
-      big.length > 1 && h('section', {}, h('h2', {}, 'Biggest spends'), h('p', { class: 'sub' }, 'Bills are left out.'), big.map(r => row(r)))];
+    return cats.length > 0 && h('section', {}, h('div', { class: 'head' }, h('h2', {}, 'Where it went'), ui.span !== 'year' && button('lk', L ? 'Edit budgets' : 'Set budgets', () => open('more', 'cats'))), L && h('p', { class: 'sub' }, 'The line marks the budget.'), few.map(line),
+      few.length < cats.length && button('btn quiet', 'Show all ' + cats.length, () => { ui.all = true; render(); }));
   }
+
+  function changed(now, then, words) {
+    const all = [...new Set(Object.keys(now).concat(Object.keys(then)))].map(k => ({ k, diff: (now[k] || 0) - (then[k] || 0), was: then[k] || 0 })).filter(x => Math.abs(x.diff) >= Math.max(100, Math.abs(x.was) * .1));
+    const pick = up => all.filter(x => up ? x.diff > 0 : x.diff < 0).sort((a, b) => Math.abs(b.diff) - Math.abs(a.diff)).slice(0, 3);
+    const line = x => h('button', { type: 'button', class: 'row', onclick: () => ui.span === 'year' ? listSheet(x.k, view().rows.filter(r => r.cat === x.k && r.date.slice(0, 4) === ui.month.slice(0, 4))) : seeCat(x.k) }, tile(x.k), h('span', { class: 't' }, h('b', {}, x.k), h('span', { class: 'sub' }, whole(now[x.k] || 0) + ', was ' + whole(x.was))),
+      h('span', { class: 'a num ' + (x.diff > 0 ? 'bad' : 'good') }, h('span', { class: 'ar' }, icon(x.diff > 0 ? 'up' : 'dn', true), whole(Math.abs(x.diff)) + (x.diff > 0 ? ' more' : ' less'))));
+    return part('What changed', words + '.', all.length ? pick(true).concat(pick(false)).map(line) : h('p', { class: 'fieldset' }, 'Nothing much. Every category is close to what it was.'));
+  }
+
+  // One month as a calendar. The darker the day, the more was spent on everyday things.
+  function calendar(c, end) {
+    const totals = R.group_(c.cur.filter(everyday), 'day'), sorted = Object.values(totals).filter(v => v > 0).sort((a, b) => a - b);
+    if (sorted.length < 2) return null;
+    const step = v => v > 0 ? 1 + [.25, .5, .75].filter(q => v > sorted[Math.floor(q * (sorted.length - 1))]).length : 0;
+    const lead = new Date(ui.month + '-01T00:00:00').getDay(), cells = Array.from({ length: c.days }, (_, i) => {
+      const day = i + 1, date = ui.month + '-' + ('0' + day).slice(-2), rows = c.cur.filter(r => r.day === day), v = totals[day] || 0;
+      return h('button', { type: 'button', class: 'cell h' + step(v) + (date === today() ? ' now' : ''), disabled: !rows.length, 'aria-label': R.dayLabel_(date) + ', ' + (rows.length ? whole(R.sum_(rows)) : 'nothing'), onclick: () => listSheet(dayName(date), rows) }, String(day));
+    });
+    return part('Spending calendar', 'Everyday spending. Tap a day to see it.', h('div', { class: 'cal' }, ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(d => h('span', { class: 'dow', 'aria-hidden': 'true' }, d)), Array.from({ length: lead }, () => h('span')), cells),
+      h('div', { class: 'scale sub', 'aria-hidden': 'true' }, 'Less', [1, 2, 3, 4].map(k => h('i', { class: 'h' + k })), 'More'));
+  }
+  function listSheet(title, rows) { sheet(title, [h('p', { class: 'sub' }, many(rows.length, 'expense') + ' · ' + rs(R.sum_(rows))), byDay(newest(rows).slice(0, 200))]); }
+
+  function bought(rows) {
+    const all = {};
+    rows.filter(r => !billed(r) && r.amt > 0).forEach(r => { const k = R.itemKey_(r.item), x = all[k] = all[k] || { n: 0, sum: 0 }; x.n++; x.sum += r.amt; x.item = r.item; x.cat = r.cat; });
+    const top = Object.values(all).filter(x => x.n > 1).sort((a, b) => b.n - a.n || b.sum - a.sum).slice(0, 5);
+    return top.length > 0 && part('Most bought', '', top.map(x => h('button', { type: 'button', class: 'row', onclick: () => listSheet(x.item, rows.filter(r => R.itemKey_(r.item) === R.itemKey_(x.item))) }, tile(x.cat), h('span', { class: 't' }, h('b', {}, x.item), h('span', { class: 'sub' }, x.n + ' times, about ' + whole(x.sum / x.n) + ' each')), h('span', { class: 'a num' }, whole(x.sum)))));
+  }
+
+  function split(rows, total) {
+    const good = rows.filter(r => r.amt > 0), sets = [['Bills', 'k1', good.filter(billed)], ['Big one-time buys', 'k2', good.filter(r => !billed(r) && !everyday(r))], ['Everyday', 'k3', good.filter(everyday)]].map(([n, k, list]) => ({ n, k, v: R.sum_(list) })).filter(x => x.v > 0), all = sets.reduce((t, x) => t + x.v, 0);
+    if (sets.length < 2) return null;
+    const bar = h('div', { class: 'stack', role: 'img', 'aria-label': sets.map(x => x.n + ' ' + share(x.v, all)).join(', ') }, sets.map(x => { const i = h('i', { class: x.k }); i.style.flexGrow = x.v; return i; }));
+    return part('Bills and everyday', 'Everyday is the part you can steer. Big means ' + rs(R.BIG) + ' or more.', bar, sets.map(x => h('div', { class: 'leg' }, h('i', { class: x.k }), h('span', {}, x.n), h('span', { class: 'sub num' }, share(x.v, all)), h('b', { class: 'num' }, whole(x.v)))));
+  }
+
+  function weekdays(from, to, words) {
+    const rows = view().rows.filter(r => r.date >= from && r.date <= to && everyday(r)), first = rows.reduce((t, r) => r.date < t ? r.date : t, to), n = Array(7).fill(0), sum = Array(7).fill(0);
+    for (let d = first; d <= to && R.realDate_(d); d = R.addDays_(d, 1)) n[new Date(d + 'T00:00:00Z').getUTCDay()]++;
+    if (Math.min(...n) < 2) return null; // two weeks at least, or one party decides it
+    rows.forEach(r => { sum[new Date(r.date + 'T00:00:00Z').getUTCDay()] += r.amt; });
+    const order = [1, 2, 3, 4, 5, 6, 0], vals = order.map(i => Math.max(0, sum[i] / n[i])), names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], best = vals.indexOf(Math.max(...vals));
+    return part('Days of the week', words + '.', bars(order.map((i, k) => ({ name: names[i], label: names[i], v: vals[k], on: k === best, show: true })), 'Average everyday spending by weekday'));
+  }
+
+  // Up to 12 months, for everything or for one category.
+  function trend(keys, title) {
+    const { months } = view(), first = Object.keys(months).sort()[0] || thisMonth(), year = ui.span === 'year';
+    const shown = year ? keys : keys.filter((k, i) => k >= first || i >= 6);
+    if (Object.keys(months).length < 2 && !year) return null;
+    const names = [...new Set(shown.flatMap(k => (months[k] || []).map(r => r.cat)))].sort(), cat = names.includes(ui.trend) ? ui.trend : '';
+    const pick = h('select', { class: 'in', 'aria-label': 'Category', onchange: () => { ui.trend = pick.value; render(); } }, h('option', { value: '' }, 'Everything'), names.map(k => h('option', { value: k }, k)));
+    pick.value = cat;
+    const vals = shown.map(k => Math.max(0, R.sum_((months[k] || []).filter(r => !cat || r.cat === cat)))), top = vals.indexOf(Math.max(...vals));
+    return part(title, year ? 'Tap a month to open it.' : '', pick, bars(shown.map((k, i) => ({ name: R.MON[Number(k.slice(5)) - 1], label: R.monthName_(k), v: vals[i], on: k === ui.month && !year || year && i === top, show: shown.length <= 7 || i === top || k === ui.month && !year,
+      go: k <= thisMonth() && (() => { ui.month = k; ui.span = 'month'; render(true); }) })), 'Spending by month' + (cat ? ', ' + cat : '')));
+  }
+
+  function biggest(rows) {
+    const big = rows.filter(r => !billed(r) && r.amt > 0).sort((a, b) => b.amt - a.amt).slice(0, 5);
+    return big.length > 1 && part('Biggest spends', 'Bills are left out.', big.map(r => row(r, 'date')));
+  }
+  function payers(rows, total) {
+    const people = R.group_(rows, 'who');
+    return Object.keys(people).length > 1 && part('Who paid', '', Object.keys(people).sort((a, b) => people[b] - people[a]).map(p =>
+      h('div', { class: 'row' }, h('span', { class: 'tile' }, icon('user')), h('span', { class: 't' }, h('b', {}, p), h('span', { class: 'sub' }, share(people[p], total))), h('span', { class: 'a num' }, whole(people[p])))));
+  }
+
   function running(c) {
     const W = 340, H = 176, l = 42, r = 10, t = 12, b = 22, cur = c.sofar.slice(0, c.now ? c.elapsed : c.days), prev = c.then === null ? [] : c.before, n = Math.max(c.days, prev.length);
     const top = R.nice_(Math.max(0, ...cur, ...prev)), x = d => l + (d - 1) / (n - 1) * (W - l - r), y = v => t + (1 - Math.max(0, v) / top.max) * (H - t - b);
@@ -422,16 +561,18 @@
     point(0);
     return [key, plot];
   }
-  function bars(keys, months) {
-    const W = 340, H = 150, vals = keys.map(k => Math.max(0, R.sum_(months[k] || []))), max = Math.max(1, ...vals), slot = W / 6, bw = 34, y0 = H - 24;
-    return s('svg', { class: 'plot', viewBox: `0 0 ${W} ${H}`, role: 'group', 'aria-label': 'Spending in the last 6 months' }, keys.map((k, i) => {
-      const hgt = vals[i] / max * (y0 - 22), x = i * slot + (slot - bw) / 2, on = k === ui.month, q = Math.min(5, hgt);
-      const g = s('g', { role: 'button', tabindex: 0, 'aria-label': R.monthName_(k) + ', ' + whole(vals[i]) }, s('rect', { x: i * slot, y: 0, width: slot, height: H, fill: 'transparent' }),
-        vals[i] > 0 && s('path', { class: 'b' + (on ? ' on' : ''), d: `M${x} ${y0}v${-(hgt - q)}q0 ${-q} ${q} ${-q}h${bw - 2 * q}q${q} 0 ${q} ${q}v${hgt - q}z` }),
-        s('text', { x: x + bw / 2, y: y0 - hgt - 7, 'text-anchor': 'middle', class: on ? 'strong' : '' }, vals[i] ? R.short_(vals[i]) : '–'), s('text', { x: x + bw / 2, y: H - 6, 'text-anchor': 'middle', class: on ? 'strong' : '' }, R.MON[Number(k.slice(5)) - 1]));
-      const go = () => { ui.month = k; render(); };
-      g.addEventListener('click', go);
-      g.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); go(); } });
+  // Columns: [{ name, label (read aloud), v, on (stands out), show (its value), go (when tapped) }]
+  function bars(list, title) {
+    const W = 340, H = 150, max = Math.max(1, ...list.map(x => x.v)), slot = W / list.length, bw = Math.min(34, slot * .66), y0 = H - 24;
+    return s('svg', { class: 'plot', viewBox: `0 0 ${W} ${H}`, role: 'group', 'aria-label': title }, list.map((b, i) => {
+      const hgt = b.v / max * (y0 - 22), x = i * slot + (slot - bw) / 2, q = Math.min(5, hgt), strong = b.on ? 'strong' : '';
+      const g = s('g', b.go ? { role: 'button', tabindex: 0, 'aria-label': b.label + ', ' + whole(b.v) } : { role: 'img', 'aria-label': b.label + ', ' + whole(b.v) }, s('rect', { x: i * slot, y: 0, width: slot, height: H, fill: 'transparent' }),
+        b.v > 0 && s('path', { class: 'b' + (b.on ? ' on' : ''), d: `M${x} ${y0}v${-(hgt - q)}q0 ${-q} ${q} ${-q}h${bw - 2 * q}q${q} 0 ${q} ${q}v${hgt - q}z` }),
+        b.show && s('text', { x: Math.max(20, Math.min(W - 20, x + bw / 2)), y: y0 - hgt - 7, 'text-anchor': 'middle', class: strong }, b.v ? R.short_(b.v) : '–'), s('text', { x: x + bw / 2, y: H - 6, 'text-anchor': 'middle', class: strong }, b.name));
+      if (b.go) {
+        g.addEventListener('click', b.go);
+        g.addEventListener('keydown', ev => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); b.go(); } });
+      }
       return g;
     }));
   }
@@ -770,7 +911,7 @@
   setInterval(() => { if (ops.length || !reached) wake(); }, 30000);
   window.addEventListener('pointerdown', () => { touched = true; }, { once: true });
   // Another window of this app changed something.
-  window.addEventListener('storage', ev => { if (ev.key === 'hx-ops' || ev.key === 'hx-data') { ops = read('ops', []); const d = read('data', null); if (d) useBase(d); render(); } });
+  window.addEventListener('storage', ev => { if (ev.key === 'hx-ops' || ev.key === 'hx-data') { ops = read('ops', []); old = read('old', null); const d = read('data', null); if (d) useBase(d); render(); } });
 
   if ('serviceWorker' in navigator) {
     const had = !!navigator.serviceWorker.controller;
@@ -784,6 +925,7 @@
 
   history.replaceState(null, '');
   ui.at = thisMonth();
+  old = read('old', null);
   const kept = read('data', null) || oldBase();
   if (!read('link', null)) setup('');
   else if (kept) { useBase(kept); begin(); refresh(); }
