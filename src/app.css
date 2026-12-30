@@ -53,7 +53,15 @@ nav .add svg { width: 28px; height: 28px; stroke-width: 2.4; }
 .field { background: var(--field); color: var(--field-ink); padding-bottom: 20px; border-radius: 0 0 24px 24px; }
 .field .sub { color: var(--field-ink2); }
 .month { display: flex; align-items: center; flex: 1; margin-left: -12px; }
-.month b { font-size: 1.0625rem; min-width: 8.6em; text-align: center; }
+.mth { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 9.6em; min-height: 44px; border-radius: 22px; font-size: 1.0625rem; font-weight: 700; }
+.mth:active { background: #8883; }
+.yr { margin: 10px 0; }
+.mths { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding-bottom: 8px; }
+.mon { min-height: 64px; border-radius: 16px; background: var(--soft); text-align: center; border: 2px solid transparent; }
+.mon b { display: block; font-weight: 650; } .mon span { font-size: .8125rem; color: var(--ink2); }
+.mon.now { border-color: var(--brand); }
+.mon[aria-pressed=true] { background: var(--ink); color: var(--bg); } .mon[aria-pressed=true] span { color: inherit; }
+.mon:disabled { opacity: .4; }
 .total { padding: 0 20px; }
 .total .big { font-size: 2.75rem; font-weight: 750; line-height: 1.1; letter-spacing: -.02em; }
 .pace { position: relative; height: 14px; margin: 18px 0 22px; border-radius: 7px; background: var(--field-line); }
@@ -81,6 +89,7 @@ button.row:active { background: var(--soft); }
 .row .t { flex: 1; min-width: 0; }
 .row .t b { display: block; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .t .sub { display: flex; align-items: center; gap: 5px; overflow: hidden; white-space: nowrap; }
+.row .t .sub > * { flex: none; } .row .t .sub > .cut { flex: 0 1 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; }
 .row .a { font-weight: 650; font-size: 1.0625rem; }
 .tile { width: 42px; height: 42px; border-radius: 13px; display: grid; place-items: center; flex: none; background: var(--soft); }
 .tile[data-h] { background: oklch(var(--tile-l) var(--tile-c) var(--h)); color: oklch(var(--tile-ink) .09 var(--h)); }

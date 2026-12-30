@@ -256,8 +256,24 @@
   function monthBar() {
     const last = R.shift_(thisMonth(), 1);
     const go = k => { ui.month = R.shift_(ui.month, k); render(); };
-    return h('div', { class: 'month' }, iconButton('left', 'Previous month', () => go(-1)), h('b', { 'aria-live': 'polite' }, R.monthName_(ui.month)),
+    return h('div', { class: 'month' }, iconButton('left', 'Previous month', () => go(-1)), h('button', { type: 'button', class: 'mth', 'aria-label': R.monthName_(ui.month) + '. Pick another month', 'aria-haspopup': 'dialog', onclick: monthSheet }, R.monthName_(ui.month), icon('down', true)),
       iconButton('right', 'Next month', () => go(1), { disabled: ui.month >= last }));
+  }
+  // Every month of a year at once, with what was spent, so any month is two taps away.
+  function monthSheet() {
+    const { months } = view(), now = thisMonth(), last = R.shift_(now, 1), box = h('div');
+    const years = [...new Set(Object.keys(months).concat(now, ui.month).filter(m => m <= last).map(m => m.slice(0, 4)))].sort();
+    const go = m => { d.close(); Object.assign(ui, { month: m, q: '' }); render(true); };
+    const draw = year => {
+      const sum = m => R.sum_(months[m] || []), all = Array.from({ length: 12 }, (_, i) => year + '-' + ('0' + (i + 1)).slice(-2)), total = all.reduce((t, m) => t + sum(m), 0);
+      const chip = (words, on, onclick) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(on), onclick }, words);
+      box.replaceChildren(h('div', { class: 'chips' }, years.length > 1 ? years.map(y => chip(y, y === year, () => draw(y))) : [chip('This month', ui.month === now, () => go(now)), chip('Last month', ui.month === R.shift_(now, -1), () => go(R.shift_(now, -1)))]),
+        h('p', { class: 'sub yr', role: 'status' }, total ? whole(total) + ' spent in ' + year : 'Nothing written down in ' + year),
+        h('div', { class: 'mths' }, all.map(m => h('button', { type: 'button', class: 'mon' + (m === now ? ' now' : ''), 'aria-pressed': String(m === ui.month), 'aria-label': R.monthName_(m) + (months[m] ? ', ' + whole(sum(m)) : ', nothing'), disabled: m > last, onclick: () => go(m) },
+          h('b', {}, R.MON[Number(m.slice(5)) - 1]), h('span', { class: 'num' }, months[m] ? R.short_(sum(m)) : '–')))));
+    };
+    const d = sheet('Pick a month', box, ui.month !== now && years.length > 1 && button('btn quiet', 'Back to this month', () => go(now)));
+    draw(ui.month.slice(0, 4));
   }
   function pill() {
     const n = ops.filter(o => !o.err && !(o.until > Date.now())).length;
@@ -267,12 +283,10 @@
   function status() { const p = document.getElementById('pill'); if (p) p.replaceWith(pill()); }
 
   function row(r, opt) {
-    const bits = [];
-    if (r.wait) bits.push(icon('clock', true), 'Waiting to send');
-    else if (r.auto) bits.push(icon('repeat', true));
-    if (!r.wait || !r.guess) bits.push((r.wait ? ' · ' : '') + (r.guess ? 'Check category: ' : '') + r.cat);
-    if (base.people.length > 1 || r.who !== base.me) bits.push(' · ' + r.who);
-    const main = [tile(r.cat), h('span', { class: 't' }, h('b', {}, r.item), h('span', { class: 'sub' }, bits)),
+    // The category leads, and what was typed goes below it. A long name is cut short, never what comes after it.
+    const more = [base.people.length > 1 || r.who !== base.me ? r.who : '', r.guess && !r.wait ? 'Check category' : ''].filter(Boolean);
+    const main = [tile(r.cat), h('span', { class: 't' }, h('b', {}, r.cat + (r.guess ? '?' : '')), h('span', { class: 'sub' }, r.auto && !r.wait && icon('repeat', true), h('span', { class: 'cut' }, r.item),
+      more.length > 0 && h('span', {}, '· ' + more.join(' · ')), r.wait && [h('span', {}, '·'), icon('clock', true), h('span', {}, 'Waiting to send')])),
       h('span', { class: 'a num' + (r.amt < 0 ? ' good' : '') }, r.amt < 0 ? rs(-r.amt) + ' back' : rs(r.amt))];
     if (opt === 'check') return h('div', { class: 'row' }, h('button', { type: 'button', class: 'row t', onclick: () => editor(r) }, main), iconButton('check', r.cat + ' is right for ' + r.item, () => {
       commit(make('change', { id: r.id, x: { id: r.id, item: r.item, amount: r.amt, date: r.date, cat: r.cat, who: r.who } }));

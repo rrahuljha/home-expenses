@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <title>Home expenses</title>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-5UnCM3o8lQyOZwMuZL9yCHnIl86zB6I6A55Kd/MO61Y='; style-src 'sha256-SYcxst4b+11YImiCcNQJMi3zVlLJ55DSARadwMuG6WU='; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; form-action 'none'; base-uri 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-UjXJkIwsl2cChvFBHt9k5zlvBfFRTeZRl85TsR5Fj5c='; style-src 'sha256-cFGgkjH7WdqHxXV+aqMe4HDWbNeiF4RNa7XNoaWyFwE='; img-src 'self' data:; manifest-src 'self'; worker-src 'self'; connect-src 'self' https://script.google.com https://script.googleusercontent.com; form-action 'none'; base-uri 'none'">
 <meta name="referrer" content="no-referrer">
 <meta name="robots" content="noindex">
 <meta name="theme-color" content="#f7b928" media="(prefers-color-scheme: light)">
@@ -68,7 +68,15 @@ nav .add svg { width: 28px; height: 28px; stroke-width: 2.4; }
 .field { background: var(--field); color: var(--field-ink); padding-bottom: 20px; border-radius: 0 0 24px 24px; }
 .field .sub { color: var(--field-ink2); }
 .month { display: flex; align-items: center; flex: 1; margin-left: -12px; }
-.month b { font-size: 1.0625rem; min-width: 8.6em; text-align: center; }
+.mth { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 9.6em; min-height: 44px; border-radius: 22px; font-size: 1.0625rem; font-weight: 700; }
+.mth:active { background: #8883; }
+.yr { margin: 10px 0; }
+.mths { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding-bottom: 8px; }
+.mon { min-height: 64px; border-radius: 16px; background: var(--soft); text-align: center; border: 2px solid transparent; }
+.mon b { display: block; font-weight: 650; } .mon span { font-size: .8125rem; color: var(--ink2); }
+.mon.now { border-color: var(--brand); }
+.mon[aria-pressed=true] { background: var(--ink); color: var(--bg); } .mon[aria-pressed=true] span { color: inherit; }
+.mon:disabled { opacity: .4; }
 .total { padding: 0 20px; }
 .total .big { font-size: 2.75rem; font-weight: 750; line-height: 1.1; letter-spacing: -.02em; }
 .pace { position: relative; height: 14px; margin: 18px 0 22px; border-radius: 7px; background: var(--field-line); }
@@ -96,6 +104,7 @@ button.row:active { background: var(--soft); }
 .row .t { flex: 1; min-width: 0; }
 .row .t b { display: block; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row .t .sub { display: flex; align-items: center; gap: 5px; overflow: hidden; white-space: nowrap; }
+.row .t .sub > * { flex: none; } .row .t .sub > .cut { flex: 0 1 auto; min-width: 3ch; overflow: hidden; text-overflow: ellipsis; }
 .row .a { font-weight: 650; font-size: 1.0625rem; }
 .tile { width: 42px; height: 42px; border-radius: 13px; display: grid; place-items: center; flex: none; background: var(--soft); }
 .tile[data-h] { background: oklch(var(--tile-l) var(--tile-c) var(--h)); color: oklch(var(--tile-ink) .09 var(--h)); }
@@ -548,6 +557,7 @@ const ICONS = {
   plus: 'M12 5v14M5 12h14',
   left: 'M15 5l-7 7 7 7',
   right: 'M9 5l7 7-7 7',
+  down: 'M6 9l6 6 6-6',
   close: 'M6 6l12 12M18 6L6 18',
   search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4.5 4.5',
   clock: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16zM12 8v4.5l3 1.8',
@@ -843,8 +853,24 @@ const ICONS = {
   function monthBar() {
     const last = R.shift_(thisMonth(), 1);
     const go = k => { ui.month = R.shift_(ui.month, k); render(); };
-    return h('div', { class: 'month' }, iconButton('left', 'Previous month', () => go(-1)), h('b', { 'aria-live': 'polite' }, R.monthName_(ui.month)),
+    return h('div', { class: 'month' }, iconButton('left', 'Previous month', () => go(-1)), h('button', { type: 'button', class: 'mth', 'aria-label': R.monthName_(ui.month) + '. Pick another month', 'aria-haspopup': 'dialog', onclick: monthSheet }, R.monthName_(ui.month), icon('down', true)),
       iconButton('right', 'Next month', () => go(1), { disabled: ui.month >= last }));
+  }
+  // Every month of a year at once, with what was spent, so any month is two taps away.
+  function monthSheet() {
+    const { months } = view(), now = thisMonth(), last = R.shift_(now, 1), box = h('div');
+    const years = [...new Set(Object.keys(months).concat(now, ui.month).filter(m => m <= last).map(m => m.slice(0, 4)))].sort();
+    const go = m => { d.close(); Object.assign(ui, { month: m, q: '' }); render(true); };
+    const draw = year => {
+      const sum = m => R.sum_(months[m] || []), all = Array.from({ length: 12 }, (_, i) => year + '-' + ('0' + (i + 1)).slice(-2)), total = all.reduce((t, m) => t + sum(m), 0);
+      const chip = (words, on, onclick) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(on), onclick }, words);
+      box.replaceChildren(h('div', { class: 'chips' }, years.length > 1 ? years.map(y => chip(y, y === year, () => draw(y))) : [chip('This month', ui.month === now, () => go(now)), chip('Last month', ui.month === R.shift_(now, -1), () => go(R.shift_(now, -1)))]),
+        h('p', { class: 'sub yr', role: 'status' }, total ? whole(total) + ' spent in ' + year : 'Nothing written down in ' + year),
+        h('div', { class: 'mths' }, all.map(m => h('button', { type: 'button', class: 'mon' + (m === now ? ' now' : ''), 'aria-pressed': String(m === ui.month), 'aria-label': R.monthName_(m) + (months[m] ? ', ' + whole(sum(m)) : ', nothing'), disabled: m > last, onclick: () => go(m) },
+          h('b', {}, R.MON[Number(m.slice(5)) - 1]), h('span', { class: 'num' }, months[m] ? R.short_(sum(m)) : '–')))));
+    };
+    const d = sheet('Pick a month', box, ui.month !== now && years.length > 1 && button('btn quiet', 'Back to this month', () => go(now)));
+    draw(ui.month.slice(0, 4));
   }
   function pill() {
     const n = ops.filter(o => !o.err && !(o.until > Date.now())).length;
@@ -854,12 +880,10 @@ const ICONS = {
   function status() { const p = document.getElementById('pill'); if (p) p.replaceWith(pill()); }
 
   function row(r, opt) {
-    const bits = [];
-    if (r.wait) bits.push(icon('clock', true), 'Waiting to send');
-    else if (r.auto) bits.push(icon('repeat', true));
-    if (!r.wait || !r.guess) bits.push((r.wait ? ' · ' : '') + (r.guess ? 'Check category: ' : '') + r.cat);
-    if (base.people.length > 1 || r.who !== base.me) bits.push(' · ' + r.who);
-    const main = [tile(r.cat), h('span', { class: 't' }, h('b', {}, r.item), h('span', { class: 'sub' }, bits)),
+    // The category leads, and what was typed goes below it. A long name is cut short, never what comes after it.
+    const more = [base.people.length > 1 || r.who !== base.me ? r.who : '', r.guess && !r.wait ? 'Check category' : ''].filter(Boolean);
+    const main = [tile(r.cat), h('span', { class: 't' }, h('b', {}, r.cat + (r.guess ? '?' : '')), h('span', { class: 'sub' }, r.auto && !r.wait && icon('repeat', true), h('span', { class: 'cut' }, r.item),
+      more.length > 0 && h('span', {}, '· ' + more.join(' · ')), r.wait && [h('span', {}, '·'), icon('clock', true), h('span', {}, 'Waiting to send')])),
       h('span', { class: 'a num' + (r.amt < 0 ? ' good' : '') }, r.amt < 0 ? rs(-r.amt) + ' back' : rs(r.amt))];
     if (opt === 'check') return h('div', { class: 'row' }, h('button', { type: 'button', class: 'row t', onclick: () => editor(r) }, main), iconButton('check', r.cat + ' is right for ' + r.item, () => {
       commit(make('change', { id: r.id, x: { id: r.id, item: r.item, amount: r.amt, date: r.date, cat: r.cat, who: r.who } }));

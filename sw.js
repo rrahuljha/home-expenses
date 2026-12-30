@@ -1,6 +1,6 @@
 // Keeps the app on the phone, so it opens without internet. It never touches the calls to the sheet.
 // To publish a new version, change the number. The phone then gets it the next time it is opened.
-const CACHE = 'home-expenses-3';
+const CACHE = 'home-expenses-4';
 const PAGE = './';
 const FILES = [PAGE, 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
