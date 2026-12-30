@@ -27,9 +27,18 @@
     const past = old || { rows: [], limits: {} }, cut = data.cut || '';
     base = Object.assign({}, data, { rows: past.rows.filter(r => r[1].slice(0, 7) < cut).concat(data.rows), limits: Object.assign({}, past.limits, data.limits) });
     seen = null;
-    R.use(data.cats);
+    learn();
   }
-  function saveOps() { seen = null; write('ops', ops); }
+  // The categories with the words that were just added, also while those still wait to be sent.
+  function learn() {
+    const cats = base.cats.map(c => Object.assign({}, c));
+    ops.forEach(o => {
+      if (o.kind !== 'word' || o.err) return;
+      cats.forEach((c, i) => { c.words = c.words.split(',').map(t => t.trim()).filter(t => t && t !== o.word).concat(i && c.name === o.cat ? o.word : []).join(', '); });
+    });
+    R.use(cats);
+  }
+  function saveOps() { seen = null; if (base) learn(); write('ops', ops); }
 
   // The expenses as they will be once everything is sent.
   function view() {
@@ -43,14 +52,24 @@
         if (at(id) < 0) rows.push({ id, date: x.date, item: x.item, amt: x.amount, cat: x.cat, who: x.who, guess: x.how === 'guess', picked: x.how === 'picked', by: base.me, wait: true });
       });
       const i = o.kind === 'add' ? -1 : at(o.id);
+      if (o.kind === 'cats') { const to = new Map(o.list.map(x => [x.id, x.cat])); rows.forEach((r, k) => { if (to.has(r.id)) rows[k] = Object.assign({}, r, { cat: to.get(r.id), guess: false, picked: true, wait: true }); }); }
       if (i < 0) return;
       if (o.kind === 'delete') rows.splice(i, 1);
       else rows[i] = Object.assign({}, rows[i], { item: o.x.item, amt: o.x.amount, date: o.x.date, cat: o.x.cat, who: o.x.who, guess: false, picked: true, wait: true });
     });
     const months = {};
     rows.forEach(r => { r.ym = r.date.slice(0, 7); r.day = Number(r.date.slice(8)); (months[r.ym] = months[r.ym] || []).push(r); });
-    return seen = { rows, months, past: R.memory_(rows) };
+    return seen = { rows, months, past: R.memory_(rows), fresh: new Map() };
   }
+  // Where the app would put an expense today, if that is somewhere else than where it is, and no person ever decided. Else ''.
+  function better(r) {
+    if (r.auto || r.picked || r.wait || !r.id) return '';
+    const v = view(), key = R.itemKey_(r.item);
+    if (!v.fresh.has(key)) v.fresh.set(key, R.pickCat_({ item: r.item, cat: '' }, v.past));
+    const g = v.fresh.get(key);
+    return g.cat !== r.cat && (g.sure || r.guess) && g.cat !== base.cats[0].name ? g.cat : '';
+  }
+  const toCheck = r => !r.wait && (r.guess || !!better(r));
 
   // ---------- Talking to the sheet ----------
   // Fails only when there was no proper answer. An answer with { error } is still an answer.
@@ -93,7 +112,7 @@
         op.tried = true;
         saveOps();
         status();
-        const r = await (op.kind === 'add' ? post('addItems', [op.batch, op.list]) : op.kind === 'delete' ? post('deleteExpense', [op.id]) : post('changeExpense', [op.x]));
+        const r = await (op.kind === 'add' ? post('addItems', [op.batch, op.list]) : op.kind === 'delete' ? post('deleteExpense', [op.id]) : op.kind === 'word' ? post('teachWord', [op.word, op.cat]) : op.kind === 'cats' ? post('sortItems', [op.list]) : post('changeExpense', [op.x]));
         if (r.error && isDead(r.error)) { dead = r.error; break; }
         if (r.error && /did not answer/.test(r.error)) { reached = false; break; }
         if (r.error) { ops.find(o => o === op || o.key === op.key).err = r.error; saveOps(); render(); continue; }
@@ -176,7 +195,7 @@
     return e;
   }
   const icon = (name, small) => s('svg', { class: 'i' + (small ? ' s' : ''), viewBox: '0 0 24 24', 'aria-hidden': 'true' }, s('path', { d: ICONS[name] || ICONS.tag }));
-  const HUES = { rent: 260, help: 300, family: 20, grocery: 140, health: 10, insurance: 230, food: 50, commute: 90, car: 210, travel: 195, power: 95, phone: 270, subs: 320, loan: 240, kids: 175, clothes: 345, care: 330, repair: 70, house: 60, gadgets: 285, gifts: 0, charity: 15 };
+  const HUES = { rent: 260, help: 300, family: 20, grocery: 140, health: 10, insurance: 230, food: 50, commute: 90, car: 210, travel: 195, power: 95, phone: 270, subs: 320, loan: 240, kids: 175, clothes: 345, care: 330, repair: 70, house: 60, gadgets: 285, gifts: 0, charity: 15, jewel: 85, fun: 310, fit: 155, save: 165, tax: 250, pets: 40 };
   const catOf = name => base.cats.find(c => c.name === name) || { id: 'others', name };
   function tile(name, small) {
     const id = catOf(name).id, e = h('span', { class: 'tile' + (small ? ' sm' : '') }, icon(ICONS[id] ? id : 'tag'));
@@ -295,12 +314,13 @@
 
   function row(r, opt) {
     // The category leads, and what was typed goes below it. A long name is cut short, never what comes after it.
-    const more = [opt === 'date' ? R.dayLabel_(r.date) : '', base.people.length > 1 || r.who !== base.me ? r.who : '', r.guess && !r.wait ? 'Check category' : ''].filter(Boolean);
-    const main = [tile(r.cat), h('span', { class: 't' }, h('b', {}, r.cat + (r.guess ? '?' : '')), h('span', { class: 'sub' }, r.auto && !r.wait && icon('repeat', true), h('span', { class: 'cut' }, r.item),
-      more.length > 0 && h('span', {}, '· ' + more.join(' · ')), r.wait && [h('span', {}, '·'), icon('clock', true), h('span', {}, 'Waiting to send')])),
+    const to = opt === 'check' && better(r) || '', cat = to || r.cat;
+    const more = opt === 'check' ? [] : [opt === 'date' ? R.dayLabel_(r.date) : '', base.people.length > 1 || r.who !== base.me ? r.who : '', r.guess && !r.wait ? 'Check category' : ''].filter(Boolean);
+    const main = [tile(cat), h('span', { class: 't' }, h('b', {}, cat + (r.guess || to ? '?' : '')), h('span', { class: 'sub' }, r.auto && !r.wait && icon('repeat', true), h('span', { class: 'cut' }, r.item),
+      more.length > 0 && h('span', {}, '· ' + more.join(' · ')), r.wait && [h('span', {}, '·'), icon('clock', true), h('span', {}, 'Waiting to send')]), opt === 'check' && h('span', { class: 'sub why' }, to ? 'Now in ' + r.cat : 'Not sure. Tap to pick another')),
       h('span', { class: 'a num' + (r.amt < 0 ? ' good' : '') }, r.amt < 0 ? rs(-r.amt) + ' back' : rs(r.amt))];
-    if (opt === 'check') return h('div', { class: 'row' }, h('button', { type: 'button', class: 'row t', onclick: () => editor(r) }, main), iconButton('check', r.cat + ' is right for ' + r.item, () => {
-      commit(make('change', { id: r.id, x: { id: r.id, item: r.item, amount: r.amt, date: r.date, cat: r.cat, who: r.who } }));
+    if (opt === 'check') return h('div', { class: 'row' }, h('button', { type: 'button', class: 'row t', onclick: () => editor(r) }, main), iconButton('check', cat + ' is right for ' + r.item, () => {
+      commit(make('change', { id: r.id, x: { id: r.id, item: r.item, amount: r.amt, date: r.date, cat, who: r.who } }));
     }));
     return r.id ? h('button', { type: 'button', class: 'row', onclick: () => editor(r) }, main) : h('div', { class: 'row' }, main);
   }
@@ -335,7 +355,7 @@
       }
       if (!base.partial) facts.push(h('div', {}, button('lk', 'Set a budget', () => open('more', 'cats'))));
     }
-    const notes = [], stuck = ops.filter(o => o.err), check = c.cur.filter(r => r.guess && !r.wait).length;
+    const notes = [], stuck = ops.filter(o => o.err), check = c.cur.filter(toCheck).length;
     if (dead) notes.push(note('alert', 'Your private link stopped working. Tap to paste the new one.', () => setup(dead), true));
     if (stuck.length) notes.push(note('alert', (stuck.length === 1 ? 'One change was' : stuck.length + ' changes were') + ' not saved. Tap to see why.', stuckSheet, true));
     if (base.partial) notes.push(note('offline', 'You can add expenses now. Your month shows once there is internet.'));
@@ -359,22 +379,23 @@
   // ---------- All expenses ----------
   function results() {
     const v = view(), q = R.plain_(ui.q).trim();
-    let rows = q ? v.rows : v.months[ui.month] || [];
-    const check = rows.filter(r => r.guess && !r.wait).length;
+    let rows = q || ui.every ? v.rows : v.months[ui.month] || [];
+    const check = rows.filter(toCheck).length;
     if (q) rows = rows.filter(r => (R.plain_(r.item) + R.plain_(r.cat) + ' ' + r.amt + ' ').includes(q));
     if (ui.cat) rows = rows.filter(r => r.cat === ui.cat);
     if (ui.who) rows = rows.filter(r => r.who === ui.who);
-    if (ui.check) rows = rows.filter(r => r.guess && !r.wait);
+    if (ui.check) rows = rows.filter(toCheck);
     const chip = (words, on, onclick, extra) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(on), onclick }, extra, words);
     const set = o => () => { Object.assign(ui, o); render(); };
     const chips = h('div', { class: 'chips' },
-      chip('All', !ui.cat && !ui.who && !ui.check, set({ cat: '', who: '', check: false })),
+      chip('All', !ui.cat && !ui.who && !ui.check, set({ cat: '', who: '', check: false, every: false })),
       (check > 0 || ui.check) && chip('To check' + (check ? ' ' + check : ''), ui.check, set({ check: !ui.check })),
       chip(ui.cat || 'Category', !!ui.cat, () => { if (ui.cat) set({ cat: '' })(); else pickSheet(name => set({ cat: name })()); }, ui.cat ? icon('close', true) : icon('tag', true)),
       base.people.length > 1 && base.people.map(p => chip(p, ui.who === p, set({ who: ui.who === p ? '' : p }))));
+    const moves = ui.check ? rows.map(r => ({ id: r.id, cat: better(r) })).filter(x => x.cat) : [];
     const filtered = q || ui.cat || ui.who || ui.check, few = rows.length > 300 ? newest(rows).slice(0, 300) : rows;
-    return [chips, rows.length ? [h('p', { class: 'sub', role: 'status' }, many(rows.length, 'expense') + (q ? ' in all months' : '') + ' · ' + rs(R.sum_(rows)) + (few !== rows ? ' · showing the newest 300' : '')), byDay(few, ui.check && 'check')]
-      : ui.check ? empty('check', 'All checked', 'Every expense has a category you agreed with.', button('btn quiet', 'Show all expenses', set({ check: false })))
+    return [chips, rows.length ? [h('p', { class: 'sub', role: 'status' }, many(rows.length, 'expense') + (q || ui.every ? ' in all months' : '') + ' · ' + rs(R.sum_(rows)) + (few !== rows ? ' · showing the newest 300' : '')), moves.length > 1 && button('btn quiet all', 'Agree with all ' + moves.length + ' suggestions', () => { if (commit(make('cats', { list: moves }))) toast('Moved ' + many(moves.length, 'expense')); }), byDay(few, ui.check && 'check')]
+      : ui.check ? empty('check', 'All checked', 'Every expense has a category you agreed with.', button('btn quiet', 'Show all expenses', set({ check: false, every: false })))
       : filtered ? empty('search', 'Nothing found', 'Try another word, or take off a filter.', button('btn quiet', 'Clear search and filters', set({ q: '', cat: '', who: '', check: false })))
       : empty('list', 'Nothing here yet', 'Expenses of this month show up here.')];
   }
@@ -581,7 +602,7 @@
   // An expense as the sheet wants it, with its category worked out.
   function ready(x) {
     const picked = !!x.picked, g = picked ? { cat: x.cat, sure: true } : R.pickCat_({ item: x.item, cat: x.cat || '' }, view().past);
-    return { item: x.item, amount: x.amount, date: x.date, cat: g.cat, how: picked ? 'picked' : g.sure ? 'sure' : 'guess', who: x.who || base.me };
+    return { item: x.item, amount: x.amount, date: x.date, cat: g.cat, how: picked || x.cat && R.matchCat_(x.cat) ? 'picked' : g.sure ? 'sure' : 'guess', who: x.who || base.me };
   }
   const twinOf = (x, id) => view().rows.find(r => r.id !== id && R.repeat_(x, r));
   // What is bought often, most often first, with the price if it is always the same.
@@ -596,19 +617,34 @@
     return Object.keys(all).filter(k => want ? k.includes(' ' + want) && k.trim() !== want : all[k].n > 1).map(k => all[k]).sort((a, b) => b.n - a.n || (a.last < b.last ? 1 : -1)).slice(0, 6);
   }
   function grid(chosen, pick) {
-    const cats = base.cats.slice(1).concat(base.cats[0]);
-    return h('div', { class: 'grid' }, cats.map(c => h('button', { type: 'button', class: 'pick', 'aria-pressed': String(c.name === chosen), onclick: () => pick(c.name) }, tile(c.name), c.name)));
+    return h('div', { class: 'grid' }, ordered().map(c => h('button', { type: 'button', class: 'pick', 'aria-pressed': String(c.name === chosen), onclick: () => pick(c.name) }, tile(c.name), c.name)));
   }
+  // The usual order, then the ones this home made, and Others last.
+  function ordered() {
+    const place = c => { const i = R.CATLIST.findIndex(x => x[0] === c.id); return i < 0 ? 500 : i || 999; };
+    return base.cats.slice().sort((a, b) => place(a) - place(b));
+  }
+  // What can be remembered of an item: all of it, or one of its words.
+  function lessons(item) {
+    const words = R.itemKey_(item).trim().split(' ').filter(Boolean), plain = words.filter(w => w.length > 2 && !/\d/.test(w)), all = words.join(' ');
+    return [...new Set((/\d/.test(all) || all.length > 40 || all.length < 2 ? [] : [all]).concat(words.length > 1 ? plain : []))].slice(0, 5);
+  }
+  function remember(item, word, pick) {
+    const list = lessons(item), chip = (words, w) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(word === w), onclick: () => pick(w) }, words);
+    return list.length > 0 && h('div', { class: 'fieldset' }, h('span', { class: 'l' }, 'Always put here from now on'), h('div', { class: 'chips wrap' }, list.map(w => chip('"' + w + '"', w)), chip('Only this time', '')));
+  }
+  const teach = (word, cat) => word && cat !== base.cats[0].name && commit(make('word', { word, cat }));
   function pickSheet(done) { const d = sheet('Pick a category', grid('', name => { d.close(); done(name); })); }
 
   function editor(old, mode) {
-    const blank = { mode: read('mode', { m: 'many' }).m, fix: {}, item: '', amount: '', date: today(), cat: '', picked: false, who: base.me, back: false, text: '', on: today() };
+    const blank = { mode: read('mode', { m: 'many' }).m, fix: {}, teach: {}, item: '', amount: '', date: today(), cat: '', picked: false, who: base.me, back: false, text: '', on: today() };
     const f = old ? { mode: 'one', item: old.item, amount: String(Math.abs(old.amt)), date: old.date, cat: old.cat, picked: true, who: old.who, back: old.amt < 0 } : Object.assign(blank, read('draft', {}));
     if (!old && f.date === f.on) f.date = f.on = today(); // left open since another day
     if (mode) f.mode = mode;
     const keep = () => { if (!old) try { write('draft', f); } catch (e) {} };
     const body = h('div'), err = h('p', { class: 'err', role: 'alert' }), save = button('btn', 'Save', () => done());
     let showGrid = false, d;
+    const unsure = () => old ? old.guess : R.pickCat_({ item: f.item, cat: '' }, view().past).sure === false, lesson = () => !f.byHand || !f.item.trim() ? '' : f.word === undefined ? (unsure() ? lessons(f.item)[0] || '' : '') : f.word;
 
     const now = () => {
       const amount = Math.abs(R.money_(f.amount)) || 0, item = f.item.trim() || (f.picked ? f.cat : '');
@@ -641,7 +677,7 @@
         const x = now(), known = f.picked || f.item.trim();
         cat.replaceChildren(h('span', { class: 'l' }, 'Category'), h('button', { type: 'button', class: 'row in', 'aria-expanded': String(showGrid), onclick: () => { showGrid = !showGrid; drawCat(); } },
           known ? tile(x.cat, true) : h('span', { class: 'tile sm' }, icon('tag')), h('span', { class: 't' }, h('b', {}, known ? x.cat : 'Picked for you as you type')), h('span', { class: 'sub' }, known && x.how === 'guess' ? 'Is this right?' : 'Change')),
-          ...(showGrid ? [grid(known ? x.cat : '', name => { Object.assign(f, { cat: name, picked: true }); showGrid = false; update(); })] : []));
+          ...(showGrid ? [grid(known ? x.cat : '', name => { Object.assign(f, { cat: name, picked: true, byHand: true }); showGrid = false; update(); })] : f.byHand && f.item.trim() ? [remember(f.item, lesson(), w => { f.word = w; update(); })].filter(Boolean) : []));
       };
       const drawWhen = () => {
         const y = R.addDays_(today(), -1), other = f.date !== today() && f.date !== y, input = h('input', { type: 'date', value: f.date, 'aria-label': 'Pick another date', onclick: () => { try { input.showPicker(); } catch (e) {} },
@@ -665,7 +701,7 @@
       };
       amount.oninput = () => { amount.value = amount.value.replace(/[^\d.]/g, '').replace(/(\..*)\./g, '$1').replace(/(\.\d\d)\d+/, '$1'); f.amount = amount.value; size(); update(); };
       amount.onkeydown = ev => { if (ev.key === 'Enter') { ev.preventDefault(); item.focus(); } };
-      item.oninput = () => { f.item = item.value; if (!old && f.picked && !f.byHand) f.picked = false; drawOften(); update(); };
+      item.oninput = () => { f.item = item.value; f.word = undefined; if (!old && f.picked && !f.byHand) f.picked = false; drawOften(); update(); };
       item.onkeydown = ev => { if (ev.key === 'Enter' && !save.disabled) { ev.preventDefault(); done(); } };
       body.replaceChildren(h('label', { class: 'amount' }, h('span', {}, '₹'), amount), item, often, twin, cat,
         h('div', { class: 'fieldset' }, h('span', { class: 'l' }, 'When'), when),
@@ -676,11 +712,17 @@
       return amount;
     }
 
+    // The word to remember for an item whose category was corrected. If the app did not know it, that is the whole name, unless told otherwise.
+    function wordOf(x) {
+      const key = R.itemKey_(x.item);
+      if (!f.fix[key]) return '';
+      return key in f.teach ? f.teach[key] : ready({ item: x.item, amount: 1, date: x.date }).how === 'guess' ? lessons(x.item)[0] || '' : '';
+    }
     // Type it like a note: "uber 350 lunch 600". Every expense shows up below with its category, which can be tapped to correct it.
     function lots() {
       const text = h('textarea', { class: 'in', value: f.text, rows: 3, placeholder: 'uber 350 lunch 600\npetrol 2000 yesterday', 'aria-label': 'Type your expenses', autocomplete: 'off', autocapitalize: 'none' });
       const often = h('div', { class: 'chips' }), out = h('div', { 'aria-live': 'polite' });
-      let open = '';
+      let open = '', chosen = false; // the row that is open, and if a category was just picked in it
       // The words after the last price: what is being typed now.
       const part = () => (f.text.match(/(?:^|[\n;,]|\d\s)\s*([^\d\n;,]*)$/) || ['', ''])[1];
       const drawOften = () => {
@@ -697,10 +739,12 @@
         const got = several(), typed = f.text.trim();
         const rows = got.list.filter(x => x.item && x.amount).map((x, n) => {
           const id = n + x.item, same = twinOf(x), when = x.date === today() ? '' : ' · ' + dayName(x.date);
-          return [h('button', { type: 'button', class: 'row', 'aria-expanded': String(open === id), 'aria-label': x.item + ', ' + rs(x.amount) + ', ' + x.cat + '. Change category', onclick: () => { open = open === id ? '' : id; update(); } },
-            tile(x.cat), h('span', { class: 't' }, h('b', {}, x.item), h('span', { class: 'sub' }, h('span', { class: 'cc' + (x.how === 'guess' ? ' ask' : '') }, x.cat + (x.how === 'guess' ? '?' : '')), when + (x.who === base.me ? '' : ' · ' + x.who) + (same ? ' · already there?' : ''))),
+          const key = R.itemKey_(x.item), word = wordOf(x);
+          return [h('button', { type: 'button', class: 'row', 'aria-expanded': String(open === id), 'aria-label': x.item + ', ' + rs(x.amount) + ', ' + x.cat + '. Change category', onclick: () => { open = open === id && !chosen ? '' : id; chosen = false; update(); } },
+            tile(x.cat), h('span', { class: 't' }, h('b', {}, x.item), h('span', { class: 'sub' }, h('span', { class: 'cc' + (x.how === 'guess' ? ' ask' : '') }, x.cat + (x.how === 'guess' ? '?' : '')), when + (x.who === base.me ? '' : ' · ' + x.who) + (same ? ' · already there?' : ''), f.fix[key] && word && h('span', {}, ' · remembers "' + word + '"'))),
             h('span', { class: 'a num' }, x.amount < 0 ? rs(-x.amount) + ' back' : rs(x.amount))),
-          open === id && [h('p', { class: 'sub' }, 'Pick the right one. It is remembered for next time.'), grid(x.cat, name => { f.fix[R.itemKey_(x.item)] = name; open = ''; update(); })]];
+          open === id && !chosen && [h('p', { class: 'sub' }, 'Which category is right?'), grid(x.cat, name => { f.fix[key] = name; chosen = name !== base.cats[0].name && lessons(x.item).length > 0; if (!chosen) open = ''; update(); })],
+          open === id && chosen && h('div', { class: 'learn' }, remember(x.item, word, w => { f.teach[key] = w; update(); }), h('div', { class: 'two' }, button('btn quiet', 'Done', () => { open = ''; chosen = false; update(); })))];
         });
         out.replaceChildren(...(typed ? [] : [h('p', { class: 'sub fieldset' }, 'Write the thing and its price. Add "yesterday", a date' + (base.people.length > 1 ? ', or "paid by ' + base.people.find(p => p !== base.me) + '"' : '') + ' if you need to.')]), ...rows.flat(3).filter(Boolean));
         // Halfway through a word there is no price yet. That is a hint, not a mistake.
@@ -723,11 +767,15 @@
       if (old) {
         const x = now();
         const op = make('change', { id: old.id, x: { id: old.id, item: x.item, amount: x.amount, date: x.date, cat: x.cat, who: x.who } });
-        if (commit(op)) { d.close(); toast('Changed'); }
+        const word = lesson();
+        if (commit(op)) { teach(word, x.cat); d.close(); toast(word ? 'Changed. "' + word + '" goes to ' + x.cat + ' from now on.' : 'Changed'); }
         return;
       }
       const list = f.mode === 'one' ? [now()] : several().list, op = make('add', { batch: newBatch(), list });
+      // What was learned goes first, so it already counts for the next one.
+      const learned = f.mode === 'one' ? [[lesson(), list[0].cat]] : list.map(x => [wordOf(x), x.cat]);
       if (!commit(op)) return;
+      learned.forEach(([w, cat]) => teach(w, cat));
       forget('draft');
       d.close();
       const month = list[0].date.slice(0, 7);
@@ -756,7 +804,7 @@
 
   function stuckSheet() {
     const list = ops.filter(o => o.err), gone = (o, retry) => { if (retry) delete o.err; else ops = ops.filter(x => x !== o); saveOps(); d.close(); render(); flush(); };
-    const d = sheet('Not saved', list.map(o => h('div', { class: 'fieldset' }, h('b', {}, o.kind === 'add' ? o.list.map(x => x.item + ' ' + rs(x.amount)).join(', ') : o.kind === 'delete' ? 'Deleting an expense' : 'Change to ' + o.x.item + ' ' + rs(o.x.amount)), h('p', { class: 'sub' }, o.err),
+    const d = sheet('Not saved', list.map(o => h('div', { class: 'fieldset' }, h('b', {}, o.kind === 'add' ? o.list.map(x => x.item + ' ' + rs(x.amount)).join(', ') : o.kind === 'delete' ? 'Deleting an expense' : o.kind === 'word' ? 'Putting "' + o.word + '" in ' + o.cat : o.kind === 'cats' ? 'Moving ' + many(o.list.length, 'expense') : 'Change to ' + o.x.item + ' ' + rs(o.x.amount)), h('p', { class: 'sub' }, o.err),
       h('div', { class: 'two' }, button('btn quiet', 'Try again', () => gone(o, true)), sure('btn quiet bad', 'Throw away', 'Tap again', () => gone(o))))));
   }
 
@@ -809,13 +857,23 @@
   }
   function cats() {
     const spent = R.group_(view().months[thisMonth()] || [], 'cat'), total = base.cats.reduce((t, c) => t + c.budget, 0);
-    return screen('Categories and budgets', total > 0 && h('p', { class: 'sub' }, 'All budgets together: ' + whole(total) + ' a month'),
+    const late = view().rows.filter(toCheck).length, word = h('input', { class: 'in', placeholder: 'Try a word, like scooty', 'aria-label': 'Try a word', maxLength: 40, autocomplete: 'off', autocapitalize: 'none' }), found = h('div', { 'aria-live': 'polite' });
+    // Type a word to see where it goes, and change that.
+    let wide = false;
+    const look = () => {
+      const w = R.plain_(word.value).trim(), g = w.length > 1 && R.pickCat_({ item: w, cat: '' }, view().past), known = g && (g.sure || g.cat !== base.cats[0].name);
+      found.replaceChildren(...(!g ? [] : [h('button', { type: 'button', class: 'row', 'aria-expanded': String(wide), onclick: () => { wide = !wide; look(); } }, known ? tile(g.cat) : h('span', { class: 'tile' }, icon('tag')),
+        h('span', { class: 't' }, h('b', {}, known ? g.cat : 'I do not know this one yet'), h('span', { class: 'sub' }, '"' + w + '"' + (known && !g.sure ? ' · not sure' : ''))), h('span', { class: 'sub' }, known ? 'Change' : 'Pick one')),
+        wide && grid(known ? g.cat : '', name => { wide = false; teach(w, name); toast('"' + w + '" goes to ' + name + ' from now on.'); })].filter(Boolean)));
+    };
+    word.oninput = () => { wide = false; look(); };
+    return screen('Categories and budgets', h('div', { class: 'find' }, icon('search'), word), found, late > 0 && h('div', { class: 'fieldset' }, note('tag', (late === 1 ? 'One expense needs' : late + ' expenses need') + ' a category check', () => { open('list'); Object.assign(ui, { check: true, every: true }); render(); })), total > 0 && h('p', { class: 'sub' }, 'All budgets together: ' + whole(total) + ' a month'),
       base.cats.slice().sort((a, b) => b.budget - a.budget).map(c => h('button', { type: 'button', class: 'row', onclick: () => catForm(c) }, tile(c.name), h('span', { class: 't' }, h('b', {}, c.name), h('span', { class: 'sub' }, whole(spent[c.name] || 0) + ' this month' + (c.bill ? ' · bill' : ''))),
         h('span', { class: 'a num' + (c.budget ? '' : ' sub') }, c.budget ? whole(c.budget) : 'Set budget'))), h('div', { class: 'two' }, button('btn', 'Add a category', () => catForm({ name: '', words: '', budget: 0 }))));
   }
   function catForm(c) {
-    const name = h('input', { class: 'in', value: c.name, maxLength: 40 }), budget = h('input', { class: 'in', value: c.budget || '', inputMode: 'decimal', placeholder: 'No budget' }), words = h('input', { class: 'in', value: c.words, maxLength: 150, placeholder: 'words, with, commas' }), bill = h('input', { type: 'checkbox', checked: !!c.bill });
-    form(c.id ? c.name : 'New category', [!c.id && field('Name', name), field('Budget for a month', budget), field('Always put these here', words), h('label', { class: 'tick' }, bill, 'A bill that comes once a month'), c.id && field('Name', name)],
+    const name = h('input', { class: 'in', value: c.name, maxLength: 40 }), budget = h('input', { class: 'in', value: c.budget || '', inputMode: 'decimal', placeholder: 'No budget' }), words = h('textarea', { class: 'in', value: c.words, rows: 2, maxLength: 1500, placeholder: 'words, with, commas', autocapitalize: 'none' }), built = (R.CATLIST.find(x => x[0] === c.id) || [])[3], bill = h('input', { type: 'checkbox', checked: !!c.bill });
+    form(c.id ? c.name : 'New category', [!c.id && field('Name', name), field('Budget for a month', budget), c.id !== 'others' && field('Your own words for this category', words), built && h('details', { class: 'fieldset' }, h('summary', {}, 'It already knows ' + built.split(',').length + ' words'), h('p', { class: 'sub' }, built.replace(/[!~]/g, '').split(',').join(', '))), h('label', { class: 'tick' }, bill, 'A bill that comes once a month'), c.id && field('Name', name)],
       () => ({ fn: 'saveCategory', args: [{ id: c.id || '', name: name.value, budget: budget.value, words: words.value, bill: bill.checked }] }),
       go => c.id && c.id !== 'others' && h('div', { class: 'fieldset' }, sure('btn quiet bad', 'Remove category', 'Tap again to remove', b => go({ fn: 'removeCategory', args: [c.id] }, b))));
   }
@@ -839,7 +897,7 @@
   // ---------- Moving around ----------
   function open(tab, sub) {
     const same = ui.tab === tab && ui.sub === (sub || '');
-    Object.assign(ui, { tab, sub: sub || '', q: '', cat: '', who: '', check: false });
+    Object.assign(ui, { tab, sub: sub || '', q: '', cat: '', who: '', check: false, every: false });
     // Back always leads to Home first, and out of the app from there.
     const was = history.state || {}, st = { tab, sub: ui.sub, d: was.tab && !sub ? was.d : (was.d || 0) + 1 };
     if (!same) { if (tab === 'home') { if (was.d) { history.go(-was.d); return; } } else if (was.tab && !sub) history.replaceState(st, ''); else history.pushState(st, ''); }
@@ -847,7 +905,7 @@
   }
   window.addEventListener('popstate', () => {
     const st = history.state || {};
-    Object.assign(ui, { tab: st.tab || 'home', sub: st.sub || '', q: '', cat: '', who: '', check: false });
+    Object.assign(ui, { tab: st.tab || 'home', sub: st.sub || '', q: '', cat: '', who: '', check: false, every: false });
     if (base) render(true);
   });
   let shown = false;
