@@ -146,14 +146,14 @@
     flush();
   }
   // For what can only be done with internet: monthly bills, categories, people.
-  async function ask(fn, args, button) {
+  async function ask(fn, args, button, still) { // still: do not draw the screen again
     if (!online()) return { error: 'This needs internet. Try again when you are connected.' };
     const words = button && button.textContent;
     if (button) { button.disabled = true; button.textContent = 'Saving...'; }
     try {
       const r = await post(fn, args);
       if (r.settings) links = r.settings;
-      if (!r.error) { take(r); if (button) render(); }
+      if (!r.error) { take(r); if (button && !still) render(); }
       return r;
     } catch (e) { return { error: 'Could not reach your sheet. Try again. It will not save twice.' }; } finally { if (button) { button.disabled = false; button.textContent = words; } }
   }
@@ -282,9 +282,16 @@
   const newest = rows => rows.slice().reverse().sort((a, b) => b.date < a.date ? -1 : b.date > a.date ? 1 : 0);
 
   // ---------- Parts that several screens use ----------
+  // One month (or in the year view one year) back or forth. Any month in the past can be reached, also from before the first expense.
+  function step(k) {
+    const year = ui.tab === 'insights' && ui.span === 'year', now = thisMonth(), to = R.shift_(ui.month, year ? 12 * k : k), last = year ? now : R.shift_(now, 1);
+    if (k > 0 && ui.month >= last || year && k > 0 && ui.month.slice(0, 4) >= now.slice(0, 4)) return false;
+    Object.assign(ui, { month: to > last ? last : to, day: '' });
+    render();
+    return true;
+  }
   function monthBar() {
-    const last = R.shift_(thisMonth(), 1);
-    const go = k => { ui.month = R.shift_(ui.month, k); render(); };
+    const last = R.shift_(thisMonth(), 1), go = step;
     return h('div', { class: 'month' }, iconButton('left', 'Previous month', () => go(-1)), h('button', { type: 'button', class: 'mth', 'aria-label': R.monthName_(ui.month) + '. Pick another month', 'aria-haspopup': 'dialog', onclick: monthSheet }, R.monthName_(ui.month), icon('down', true)),
       iconButton('right', 'Next month', () => go(1), { disabled: ui.month >= last }));
   }
@@ -292,13 +299,13 @@
   function monthSheet() {
     const { months } = view(), now = thisMonth(), last = R.shift_(now, 1), box = h('div');
     const years = [...new Set(Object.keys(months).concat(now, ui.month).filter(m => m <= last).map(m => m.slice(0, 4)))].sort();
-    const go = m => { d.close(); Object.assign(ui, { month: m, q: '', span: 'month' }); render(true); };
+    const go = m => { d.close(); Object.assign(ui, { month: m, q: '', span: 'month', day: '' }); render(true); };
     const goYear = year => { d.close(); open('insights'); Object.assign(ui, { month: year === now.slice(0, 4) ? now : year + ui.month.slice(4), span: 'year' }); render(true); };
     const draw = year => {
       const sum = m => R.sum_(months[m] || []), all = Array.from({ length: 12 }, (_, i) => year + '-' + ('0' + (i + 1)).slice(-2)), total = all.reduce((t, m) => t + sum(m), 0);
       const chip = (words, on, onclick) => h('button', { type: 'button', class: 'chip', 'aria-pressed': String(on), onclick }, words);
       box.replaceChildren(...[h('div', { class: 'chips' }, years.length > 1 ? years.map(y => chip(y, y === year, () => draw(y))) : [chip('This month', ui.month === now, () => go(now)), chip('Last month', ui.month === R.shift_(now, -1), () => go(R.shift_(now, -1)))]),
-        h('p', { class: 'sub yr', role: 'status' }, total ? whole(total) + ' spent in ' + year : 'Nothing written down in ' + year),
+        h('div', { class: 'yr' }, iconButton('left', 'The year before', () => draw(String(year - 1))), h('div', { role: 'status' }, h('b', {}, year), h('span', { class: 'sub' }, total ? whole(total) + ' spent' : 'Nothing written down')), iconButton('right', 'The year after', () => draw(String(Number(year) + 1)), { disabled: Number(year) >= Number(last.slice(0, 4)) })),
         h('div', { class: 'mths' }, all.map(m => h('button', { type: 'button', class: 'mon' + (m === now ? ' now' : ''), 'aria-pressed': String(m === ui.month), 'aria-label': R.monthName_(m) + (months[m] ? ', ' + whole(sum(m)) : ', nothing'), disabled: m > last, onclick: () => go(m) },
           h('b', {}, R.MON[Number(m.slice(5)) - 1]), h('span', { class: 'num' }, months[m] ? R.short_(sum(m)) : '–')))), total > 0 && button('btn quiet all', 'See all of ' + year, () => goYear(year))].filter(Boolean));
     };
@@ -399,11 +406,29 @@
       : filtered ? empty('search', 'Nothing found', 'Try another word, or take off a filter.', button('btn quiet', 'Clear search and filters', set({ q: '', cat: '', who: '', check: false })))
       : empty('list', 'Nothing here yet', 'Expenses of this month show up here.')];
   }
+  // The month as a calendar with what was spent each day. A tap shows the day, and offers to add to it, however long ago it was.
+  function calendarPage() {
+    const rows = view().months[ui.month] || [], totals = R.group_(rows, 'day'), days = R.daysIn_(ui.month), now = today();
+    const spent = Object.keys(totals).map(Number).sort((a, b) => a - b), date = d => ui.month + '-' + ('0' + d).slice(-2);
+    const day = ui.day && ui.day.slice(0, 7) === ui.month ? ui.day : ui.month === thisMonth() ? now : spent.length ? date(spent[spent.length - 1]) : '';
+    const lead = new Date(ui.month + '-01T00:00:00').getDay(), mine = rows.filter(r => r.date === day);
+    const cells = Array.from({ length: days }, (_, i) => {
+      const d = i + 1, v = totals[d];
+      return h('button', { type: 'button', class: 'cell dc' + (v === undefined ? '' : ' has') + (date(d) === now ? ' now' : ''), 'aria-pressed': String(date(d) === day), 'aria-label': dayName(date(d)) + ', ' + (v === undefined ? 'nothing' : whole(v)), onclick: () => { ui.day = date(d); render(); } },
+        h('span', {}, String(d)), h('small', {}, v === undefined ? '' : v < 0 ? '−' + R.short_(-v) : R.short_(v)));
+    });
+    return [h('p', { class: 'sub fieldset', role: 'status' }, rows.length ? many(rows.length, 'expense') + ' · ' + rs(R.sum_(rows)) : 'Nothing written down in ' + R.monthName_(ui.month) + '. Tap a day to add to it.'),
+      h('div', { class: 'cal' }, ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(d => h('span', { class: 'dow', 'aria-hidden': 'true' }, d)), Array.from({ length: lead }, () => h('span')), cells),
+      day && [h('div', { class: 'day' }, h('span', {}, dayName(day)), h('span', { class: 'num' }, mine.length ? rs(R.sum_(mine)) : 'Nothing')), newest(mine).map(r => row(r)), h('div', { class: 'two' }, button('btn quiet', 'Add to this day', () => editor(null, null, day)))]];
+  }
   function list() {
+    const cal = read('view', { v: 'list' }).v === 'cal' && !ui.q && !ui.check && !ui.every && !ui.cat && !ui.who, pick = v => () => { write('view', { v }); Object.assign(ui, { q: '', cat: '', who: '', check: false, every: false }); render(); };
+    const seg = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show as' }, [['list', 'List'], ['cal', 'Calendar']].map(([v, words]) => h('button', { type: 'button', 'aria-pressed': String((v === 'cal') === cal), onclick: pick(v) }, words)));
+    if (cal) return [h('div', { class: 'top plain' }, monthBar(), pill()), h('section', {}, h('h1', { class: 'vh' }, 'Expenses'), seg, calendarPage())];
     const box = h('div', {}, results());
     const input = h('input', { class: 'in', type: 'search', placeholder: 'Search all months', value: ui.q, 'aria-label': 'Search all months', enterKeyHint: 'search', autocomplete: 'off',
       oninput: () => { ui.q = input.value; box.replaceChildren(...results().flat(3).filter(Boolean)); } });
-    return [h('div', { class: 'top plain' }, monthBar(), pill()), h('section', {}, h('h1', { class: 'vh' }, 'Expenses'), h('div', { class: 'find' }, icon('search'), input), box)];
+    return [h('div', { class: 'top plain' }, monthBar(), pill()), h('section', {}, h('h1', { class: 'vh' }, 'Expenses'), seg, h('div', { class: 'find fieldset' }, icon('search'), input), box)];
   }
 
   // ---------- Insights ----------
@@ -424,13 +449,13 @@
   }
   function yearBar() {
     const y = Number(ui.month.slice(0, 4)), now = Number(thisMonth().slice(0, 4));
-    const go = k => { const m = y + k + ui.month.slice(4); ui.month = m > thisMonth() ? thisMonth() : m; render(); };
+    const go = step;
     return h('div', { class: 'month' }, iconButton('left', 'Previous year', () => go(-1)), h('button', { type: 'button', class: 'mth', 'aria-label': y + '. Pick another year or month', 'aria-haspopup': 'dialog', onclick: monthSheet }, String(y), icon('down', true)), iconButton('right', 'Next year', () => go(1), { disabled: y >= now }));
   }
 
   function insightsMonth() {
     const c = sums(ui.month), { months } = view(), name = R.MONTH[Number(ui.month.slice(5)) - 1];
-    if (!c.cur.length) return empty('chart', 'Nothing in ' + name, 'Charts appear once this month has expenses. Tap the month at the top to look at another one.');
+    if (!c.cur.length) return empty('chart', 'Nothing in ' + name, 'Charts appear once this month has expenses. Swipe, or tap the month at the top, to look at another one.', button('btn quiet', 'Open the calendar', () => { write('view', { v: 'cal' }); open('list'); }));
     const seen = Math.max(1, c.elapsed), end = c.now ? today() : ui.month + '-31', plain = upTo(c.cur, end).filter(everyday), spentOn = new Set(plain.map(r => r.date));
     const diff = c.then === null ? null : c.total - c.then, facts = [];
     if (c.estimate !== null) facts.push(fact(whole(c.estimate), 'likely total at month end'));
@@ -501,11 +526,11 @@
   // One month as a calendar. The darker the day, the more was spent on everyday things.
   function calendar(c, end) {
     const totals = R.group_(c.cur.filter(everyday), 'day'), sorted = Object.values(totals).filter(v => v > 0).sort((a, b) => a - b);
-    if (sorted.length < 2) return null;
-    const step = v => v > 0 ? 1 + [.25, .5, .75].filter(q => v > sorted[Math.floor(q * (sorted.length - 1))]).length : 0;
+    if (!sorted.length) return null;
+    const shade = v => v > 0 ? 1 + [.25, .5, .75].filter(q => v > sorted[Math.floor(q * (sorted.length - 1))]).length : 0;
     const lead = new Date(ui.month + '-01T00:00:00').getDay(), cells = Array.from({ length: c.days }, (_, i) => {
       const day = i + 1, date = ui.month + '-' + ('0' + day).slice(-2), rows = c.cur.filter(r => r.day === day), v = totals[day] || 0;
-      return h('button', { type: 'button', class: 'cell h' + step(v) + (date === today() ? ' now' : ''), disabled: !rows.length, 'aria-label': R.dayLabel_(date) + ', ' + (rows.length ? whole(R.sum_(rows)) : 'nothing'), onclick: () => listSheet(dayName(date), rows) }, String(day));
+      return h('button', { type: 'button', class: 'cell h' + shade(v) + (date === today() ? ' now' : ''), disabled: !rows.length, 'aria-label': R.dayLabel_(date) + ', ' + (rows.length ? whole(R.sum_(rows)) : 'nothing'), onclick: () => listSheet(dayName(date), rows) }, String(day));
     });
     return part('Spending calendar', 'Everyday spending. Tap a day to see it.', h('div', { class: 'cal' }, ['S', 'M', 'T', 'W', 'T', 'F', 'S'].map(d => h('span', { class: 'dow', 'aria-hidden': 'true' }, d)), Array.from({ length: lead }, () => h('span')), cells),
       h('div', { class: 'scale sub', 'aria-hidden': 'true' }, 'Less', [1, 2, 3, 4].map(k => h('i', { class: 'h' + k })), 'More'));
@@ -636,12 +661,13 @@
   const teach = (word, cat) => word && cat !== base.cats[0].name && commit(make('word', { word, cat }));
   function pickSheet(done) { const d = sheet('Pick a category', grid('', name => { d.close(); done(name); })); }
 
-  function editor(old, mode) {
+  // day: a day picked in the calendar. What is typed belongs to that day, unless it says otherwise.
+  function editor(old, mode, day) {
     const blank = { mode: read('mode', { m: 'many' }).m, fix: {}, teach: {}, item: '', amount: '', date: today(), cat: '', picked: false, who: base.me, back: false, text: '', on: today() };
-    const f = old ? { mode: 'one', item: old.item, amount: String(Math.abs(old.amt)), date: old.date, cat: old.cat, picked: true, who: old.who, back: old.amt < 0 } : Object.assign(blank, read('draft', {}));
-    if (!old && f.date === f.on) f.date = f.on = today(); // left open since another day
+    const f = old ? { mode: 'one', item: old.item, amount: String(Math.abs(old.amt)), date: old.date, cat: old.cat, picked: true, who: old.who, back: old.amt < 0 } : day ? Object.assign(blank, { date: day }) : Object.assign(blank, read('draft', {}));
+    if (!old && !day && f.date === f.on) f.date = f.on = today(); // left open since another day
     if (mode) f.mode = mode;
-    const keep = () => { if (!old) try { write('draft', f); } catch (e) {} };
+    const keep = () => { if (!old && !day) try { write('draft', f); } catch (e) {} };
     const body = h('div'), err = h('p', { class: 'err', role: 'alert' }), save = button('btn', 'Save', () => done());
     let showGrid = false, d;
     const unsure = () => old ? old.guess : R.pickCat_({ item: f.item, cat: '' }, view().past).sure === false, lesson = () => !f.byHand || !f.item.trim() ? '' : f.word === undefined ? (unsure() ? lessons(f.item)[0] || '' : '') : f.word;
@@ -651,7 +677,7 @@
       return ready({ item, amount: f.back ? -amount : amount, date: f.date, cat: f.picked ? f.cat : '', picked: f.picked, who: f.who });
     };
     const several = () => {
-      const got = R.parseText_(f.text, today(), base.people);
+      const got = R.parseText_(f.text, day || today(), base.people);
       return { problems: got.problems, list: got.entries.map(x => { const own = f.fix[R.itemKey_(x.item)]; return ready(own ? Object.assign(x, { cat: own, picked: true }) : x); }) };
     };
 
@@ -776,7 +802,7 @@
       const learned = f.mode === 'one' ? [[lesson(), list[0].cat]] : list.map(x => [wordOf(x), x.cat]);
       if (!commit(op)) return;
       learned.forEach(([w, cat]) => teach(w, cat));
-      forget('draft');
+      if (!day) forget('draft');
       d.close();
       const month = list[0].date.slice(0, 7);
       if (ui.month !== month && list.every(x => x.date.slice(0, 7) === month)) { ui.month = month; render(); }
@@ -797,7 +823,7 @@
       seg.replaceChildren(...[['many', 'Quick type'], ['one', 'Fill a form']].map(([m, words]) => h('button', { type: 'button', 'aria-pressed': String(f.mode === m), onclick: () => { f.mode = m; write('mode', { m }); draw().focus(); } }, words)));
       return f.mode === 'one' ? one() : lots();
     };
-    d = sheet(old ? 'Edit expense' : 'Add expense', [!old && seg, body, err], save);
+    d = sheet(old ? 'Edit expense' : day ? 'Add to ' + dayName(day) : 'Add expense', [!old && seg, body, err], save);
     const first = old ? one() : draw();
     if (!old) first.focus();
   }
@@ -825,10 +851,12 @@
     if (ui.sub === 'bills') return bills();
     if (ui.sub === 'cats') return cats();
     if (ui.sub === 'people') return people();
+    if (ui.sub === 'reminders') return reminders();
     const n = base.repeats.length, withBudget = base.cats.filter(c => c.budget).length;
     return [h('div', { class: 'top plain' }, h('h1', {}, base.home === 'Home' ? 'More' : base.home), pill()), h('section', {},
       link('repeat', 'Monthly bills', n ? many(n, 'bill') + ', ' + whole(base.repeats.reduce((t, x) => t + x.amount, 0)) + ' a month' : 'Rent, school fees, a cook: added by themselves', () => open('more', 'bills')),
       link('tag', 'Categories and budgets', withBudget ? many(withBudget, 'budget') + ' set' : 'No budgets set yet', () => open('more', 'cats')),
+      link('bell', 'Reminders', read('remind', null) ? 'On for this phone' : 'An evening nudge, and bills before they are due', () => open('more', 'reminders')),
       link('user', 'People and links', base.people.join(', '), () => open('more', 'people')),
       link('home', 'Home name and leftover budgets', base.carry ? 'Leftovers move to the next month' : 'Leftovers do not carry over', homeForm),
       link('link', 'Use another private link', 'If you were sent a new one', () => setup(''))),
@@ -894,7 +922,99 @@
     go => h('div', { class: 'fieldset' }, sure('btn quiet', 'Make a new link', 'The old one stops. Sure?', b => go({ fn: 'newLink', args: [p.id] }, b)), !p.first && !p.me && h('div', { class: 'two' }, sure('btn quiet bad', 'Remove ' + p.name, 'Tap again to remove', b => go({ fn: 'removePerson', args: [p.id] }, b)))));
   }
 
+  // ---------- Reminders ----------
+  // The script sends them, so they come when the app is closed too. The helper (sw.js) shows them, and needs the link for the words.
+  const canRemind = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window && 'indexedDB' in window;
+  function tellHelper(value) {
+    return new Promise((yes, no) => {
+      const open = indexedDB.open('home-expenses', 1);
+      open.onupgradeneeded = () => open.result.createObjectStore('kept');
+      open.onerror = no;
+      open.onsuccess = () => {
+        const t = open.result.transaction('kept', 'readwrite');
+        if (value) t.objectStore('kept').put(value, 'link'); else t.objectStore('kept').delete('link');
+        t.oncomplete = () => { open.result.close(); yes(); };
+        t.onerror = no;
+      };
+    });
+  }
+  const bytes = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), ch => ch.charCodeAt(0));
+  async function subscription(key) {
+    const reg = await navigator.serviceWorker.ready, have = await reg.pushManager.getSubscription();
+    if (!key) return have;
+    const want = bytes(key), old = have && have.options.applicationServerKey && new Uint8Array(have.options.applicationServerKey);
+    if (old && old.length === want.length && old.every((b, i) => b === want[i])) return have;
+    if (have) await have.unsubscribe(); // it belonged to another home
+    return reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want });
+  }
+  function reminders() {
+    const box = h('div', {}, h('div', { class: 'wait' }), h('div', { class: 'wait' })), show = (...kids) => box.replaceChildren(...kids.flat(3).filter(Boolean));
+    const hours = Array.from({ length: 18 }, (_, i) => i + 6).map(n => [n, (n % 12 || 12) + (n < 12 ? ' am' : ' pm')]);
+    const draw = r => {
+      const daily = h('input', { type: 'checkbox', checked: r.daily }), bills = h('input', { type: 'checkbox', checked: r.bills }), hour = options(hours, r.hour), ahead = options([[0, 'On the day'], [1, 'The day before'], [2, '2 days before'], [3, '3 days before'], [7, 'A week before']], r.ahead);
+      const err = h('p', { class: 'err', role: 'alert' });
+      const send = async (b, more) => {
+        err.textContent = '';
+        const x = await ask('saveReminders', [Object.assign({ daily: daily.checked, bills: bills.checked, hour: Number(hour.value), ahead: Number(ahead.value) }, more)], b, true);
+        if (x.error) err.textContent = x.error;
+        return x.reminders;
+      };
+      const on = button('btn', r.here ? 'Save' : 'Turn on reminders', async () => {
+        if (!daily.checked && !bills.checked) { err.textContent = 'Pick at least one of the two.'; return; }
+        try {
+          if (Notification.permission !== 'granted' && await Notification.requestPermission() !== 'granted') { draw(Object.assign(r, { no: true })); return; }
+          on.disabled = true;
+          on.textContent = 'Turning on...';
+          await tellHelper(read('link', null));
+          const device = (await Promise.race([subscription(r.key), new Promise((yes, no) => setTimeout(no, 60000))])).endpoint, x = await send(on, { device });
+          if (!x) return;
+          write('remind', { device });
+          draw(x);
+          toast(r.here ? 'Saved' : 'Reminders are on, around ' + hours.find(z => z[0] === x.hour)[1]);
+        } catch (e) { err.textContent = 'This phone could not turn them on just now. Check your internet and try again in a minute.'; } finally { on.disabled = false; on.textContent = r.here ? 'Save' : 'Turn on reminders'; }
+      });
+      const no = r.no || Notification.permission === 'denied';
+      show(no && note('alert', 'Notifications are blocked for this app. In your phone settings, open Apps, then Expenses (or Chrome), then Notifications, and allow them.', null, true),
+        h('label', { class: 'tick' }, daily, h('span', {}, h('b', {}, 'Evening nudge'), h('span', { class: 'sub why' }, 'Only on days when you wrote nothing down'))),
+        h('label', { class: 'tick' }, bills, h('span', {}, h('b', {}, 'Bills'), h('span', { class: 'sub why' }, base.repeats.length ? 'Your monthly bills, before they are due' : 'Needs monthly bills. Add them under More, Monthly bills'))),
+        field('Around this time', hour), field('Remind me of a bill', ahead), err, h('div', { class: 'two' }, on),
+        r.here && h('div', { class: 'two' }, button('btn quiet', 'Send a test', async ev => { const x = await ask('testReminder', [], ev.target, true); if (x.error) err.textContent = x.error; else toast('Sent. It should show up within a minute.'); }),
+          sure('btn quiet bad', 'Turn off', 'Tap again', async b => { const have = await subscription(), x = await send(b, { device: r.device || have && have.endpoint, off: true }); if (!x) return; if (have) await have.unsubscribe(); forget('remind'); await tellHelper(null); draw(x); toast('Reminders are off on this phone'); })),
+        h('p', { class: 'sub fieldset' }, 'Amounts are never shown. The names of bills are, also on a locked screen. You get reminders for the bills that you pay.' + (r.phones > (r.here ? 1 : 0) ? ' They are also on for ' + many(r.phones - (r.here ? 1 : 0), 'other phone') + ' of yours.' : '')));
+    };
+    if (!canRemind()) show(empty('bell', 'Not possible in this browser', /iPhone|iPad/.test(navigator.userAgent) ? 'On an iPhone, first add the app to your home screen and open it from there.' : 'Open the app in Chrome, or install it, to get reminders.'));
+    else subscription().catch(() => null).then(have => ask('openReminders', [have ? have.endpoint : ''], null, true)).then(x => {
+      if (x.reminders) draw(x.reminders);
+      else show(empty('offline', 'Not available now', /Reload the page/.test(x.error) ? 'Your sheet needs the newer script for this.' : x.error, button('btn quiet', 'Try again', () => render())));
+    });
+    return screen('Reminders', box);
+  }
+  // Browsers renew the address of a phone now and then, and the link can change. Checked once each time the app opens.
+  async function keepReminders() {
+    const mine = read('remind', null);
+    if (!mine || !canRemind() || !online() || Notification.permission !== 'granted') return;
+    try {
+      await tellHelper(read('link', null));
+      const r = (await post('openReminders', [mine.device])).reminders, device = r && (await subscription(r.key)).endpoint;
+      if (!r || r.here && device === mine.device) return;
+      const x = await post('saveReminders', [{ daily: r.daily, bills: r.bills, hour: r.hour, ahead: r.ahead, device }]);
+      if (!x.error) { if (device !== mine.device) await post('saveReminders', [{ daily: r.daily, bills: r.bills, hour: r.hour, ahead: r.ahead, device: mine.device, off: true }]); write('remind', { device }); }
+    } catch (e) { /* the next time */ }
+  }
+
   // ---------- Moving around ----------
+  // A swipe goes to the month before or after, on every page that shows a month.
+  let from = null;
+  document.addEventListener('touchstart', ev => {
+    const t = ev.touches[0], edge = 24; // the edges of the screen belong to the phone's own back gesture
+    from = ev.touches.length === 1 && t.clientX > edge && t.clientX < innerWidth - edge && root.contains(ev.target) && !ev.target.closest('nav, .chips, .plot, input, select, textarea') ? { x: t.clientX, y: t.clientY, at: Date.now() } : null;
+  }, { passive: true });
+  document.addEventListener('touchend', ev => {
+    if (!from || !shown || !base || ui.q || ui.every || !['home', 'list', 'insights'].includes(ui.tab) || document.querySelector('dialog[open]')) return;
+    const t = ev.changedTouches[0], dx = t.clientX - from.x, dy = t.clientY - from.y, quick = Date.now() - from.at < 700;
+    from = null;
+    if (quick && Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy) && step(dx > 0 ? -1 : 1)) root.querySelector('main').classList.add(dx > 0 ? 'in-left' : 'in-right');
+  }, { passive: true });
   function open(tab, sub) {
     const same = ui.tab === tab && ui.sub === (sub || '');
     Object.assign(ui, { tab, sub: sub || '', q: '', cat: '', who: '', check: false, every: false });
@@ -951,6 +1071,8 @@
       base && button('btn quiet', 'Go back', begin)));
   }
 
+  // From a reminder: straight to typing.
+  function addNow() { if (shown && !document.querySelector('dialog[open]')) editor(null, 'many'); }
   function begin() {
     shown = true;
     ui.month = ui.month || thisMonth();
@@ -968,12 +1090,14 @@
   document.addEventListener('visibilitychange', wake);
   setInterval(() => { if (ops.length || !reached) wake(); }, 30000);
   window.addEventListener('pointerdown', () => { touched = true; }, { once: true });
+  window.addEventListener('hashchange', () => { if (location.hash === '#add') { history.replaceState(history.state, '', location.pathname); addNow(); } });
   // Another window of this app changed something.
   window.addEventListener('storage', ev => { if (ev.key === 'hx-ops' || ev.key === 'hx-data') { ops = read('ops', []); old = read('old', null); const d = read('data', null); if (d) useBase(d); render(); } });
 
   if ('serviceWorker' in navigator) {
     const had = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.register('sw.js').then(reg => document.addEventListener('visibilitychange', () => { if (!document.hidden) reg.update().catch(() => {}); })).catch(() => {});
+    navigator.serviceWorker.addEventListener('message', ev => { if (ev.data === 'add') addNow(); });
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!had) return;
       if (!touched && !document.querySelector('dialog[open]')) location.reload();
@@ -981,12 +1105,13 @@
     });
   }
 
-  history.replaceState(null, '');
+  const adding = location.hash === '#add';
+  history.replaceState(null, '', location.pathname);
   ui.at = thisMonth();
   old = read('old', null);
   const kept = read('data', null) || oldBase();
   if (!read('link', null)) setup('');
-  else if (kept) { useBase(kept); begin(); refresh(); }
+  else if (kept) { useBase(kept); begin(); if (adding) addNow(); refresh().then(keepReminders); }
   else {
     root.replaceChildren(h('main', {}, h('section', {}, h('p', { class: 'sub' }, 'Getting your expenses...'), [1, 2, 3, 4].map(() => h('div', { class: 'wait' })))));
     refresh().then(() => { if (base) begin(); else setup(dead || 'Could not reach your sheet. Check your internet, then paste your link again.'); });

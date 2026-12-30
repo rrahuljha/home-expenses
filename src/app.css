@@ -15,8 +15,8 @@
   }
 }
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; accent-color: var(--brand); }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 1rem/1.4 system-ui, Roboto, "Segoe UI", sans-serif; caret-color: var(--ink); overscroll-behavior-y: contain; }
+html { overscroll-behavior: none contain; -webkit-text-size-adjust: 100%; accent-color: var(--brand); }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 1rem/1.4 system-ui, Roboto, "Segoe UI", sans-serif; caret-color: var(--ink); overscroll-behavior: none contain; }
 ::selection { background: var(--brand); color: var(--on-brand); }
 [hidden] { display: none !important; }
 button, input, select, textarea { font: inherit; color: inherit; }
@@ -37,7 +37,7 @@ svg.i.s { width: 16px; height: 16px; stroke-width: 2.2; }
 .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* ---------- Frame ---------- */
-main { max-width: 600px; margin: 0 auto; padding-bottom: calc(104px + env(safe-area-inset-bottom)); min-height: 100dvh; }
+main { max-width: 600px; margin: 0 auto; padding-bottom: calc(104px + env(safe-area-inset-bottom)); min-height: 100dvh; touch-action: pan-y pinch-zoom; } /* sideways is for changing the month */
 .top { display: flex; align-items: center; gap: 4px; min-height: 56px; padding: calc(6px + env(safe-area-inset-top)) 8px 6px 16px; }
 .top h1 { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .top.back { padding-left: 4px; }
@@ -60,7 +60,7 @@ nav .add svg { width: 28px; height: 28px; stroke-width: 2.4; }
 .month { display: flex; align-items: center; flex: 1; margin-left: -12px; }
 .mth { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-width: 9.6em; min-height: 44px; border-radius: 22px; font-size: 1.0625rem; font-weight: 700; }
 .mth:active { background: #8883; }
-.yr { margin: 10px 0; }
+.yr { display: flex; align-items: center; margin: 6px 0 10px; } .yr > div { flex: 1; text-align: center; } .yr b { display: block; font-size: 1.1875rem; }
 .mths { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding-bottom: 8px; }
 .mon { min-height: 64px; border-radius: 16px; background: var(--soft); text-align: center; border: 2px solid transparent; }
 .mon b { display: block; font-weight: 650; } .mon span { font-size: .8125rem; color: var(--ink2); }
@@ -126,7 +126,7 @@ label textarea.in { min-height: 76px; margin-top: 0; }
 textarea.in { resize: none; display: block; min-height: 104px; margin-top: 14px; }
 .in + .chips, .find + div { margin-top: 6px; }
 .find { position: relative; } .find svg { position: absolute; left: 14px; top: 14px; color: var(--ink2); pointer-events: none; } .find .in { padding-left: 46px; }
-.chips { display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 4px 16px; }
+.chips { touch-action: pan-x pan-y pinch-zoom; display: flex; gap: 8px; overflow-x: auto; scrollbar-width: none; margin: 0 -16px; padding: 4px 16px; }
 .chips.wrap { flex-wrap: wrap; }
 .chip { display: inline-flex; align-items: center; gap: 7px; min-height: 44px; padding: 0 14px; border-radius: 22px; background: var(--soft); font-size: .9375rem; font-weight: 550; white-space: nowrap; flex: none; border: 1.5px solid transparent; }
 .chip[aria-pressed=true] { background: var(--ink); color: var(--bg); }
@@ -135,7 +135,7 @@ textarea.in { resize: none; display: block; min-height: 104px; margin-top: 14px;
 .seg button { min-height: 40px; border-radius: 11px; text-align: center; font-weight: 600; font-size: .9375rem; color: var(--ink2); }
 .seg [aria-pressed=true] { background: var(--bg); color: var(--ink); box-shadow: 0 1px 3px #0003; }
 .a.sub { font-size: .9375rem; font-weight: 550; }
-.tick { display: flex; align-items: center; gap: 12px; min-height: 48px; margin-top: 8px; } .tick input { width: 22px; height: 22px; flex: none; }
+.tick { display: flex; align-items: center; gap: 12px; min-height: 48px; margin-top: 8px; } .tick b { display: block; font-weight: 600; } .tick .why { display: block; } .tick input { width: 22px; height: 22px; flex: none; }
 
 /* ---------- Sheets ---------- */
 @media (prefers-color-scheme: dark) { dialog { --bg: #1b2023; --soft: #2a3135; --line: #363e43; } }
@@ -178,6 +178,9 @@ svg.plot { display: block; width: 100%; height: auto; overflow: visible; touch-a
 .cell { min-height: 44px; border-radius: 11px; text-align: center; font-size: .875rem; font-weight: 600; font-variant-numeric: tabular-nums; background: var(--soft); border: 2px solid transparent; } .cell:disabled { color: var(--ink2); font-weight: 400; cursor: default; }
 .h1 { background: var(--h1); color: var(--h1t); } .h2 { background: var(--h2); color: var(--h2t); } .h3 { background: var(--h3); color: var(--h3t); } .h4 { background: var(--h4); color: var(--h4t); }
 .cell.now { border-color: var(--ink); }
+.cell.dc { display: flex; flex-direction: column; align-items: center; justify-content: center; min-height: 54px; padding: 0; background: none; font-weight: 500; } .cell.dc small { display: block; min-height: 15px; font-size: .6875rem; line-height: 15px; font-weight: 600; letter-spacing: -.02em; }
+.cell.dc.has { background: var(--h1); color: var(--h1t); font-weight: 650; } .cell.dc.now { border-color: var(--brand); } .cell.dc[aria-pressed=true] { background: var(--ink); color: var(--bg); }
+.in-left { animation: inl .18s ease-out; } .in-right { animation: inr .18s ease-out; } @keyframes inl { from { transform: translateX(-28px); opacity: .5; } } @keyframes inr { from { transform: translateX(28px); opacity: .5; } }
 .scale { display: flex; align-items: center; justify-content: flex-end; gap: 5px; margin-top: 10px; } .scale i { width: 18px; height: 12px; border-radius: 4px; }
 .stack { display: flex; gap: 2px; height: 22px; margin: 14px 0 8px; } .stack i { min-width: 4px; } .stack i:first-child { border-radius: 7px 0 0 7px; } .stack i:last-child { border-radius: 0 7px 7px 0; }
 .leg { display: flex; align-items: center; gap: 10px; min-height: 40px; } .leg i { width: 14px; height: 14px; border-radius: 4px; } .leg span:nth-child(2) { flex: 1; } .k1 { background: var(--bar); } .k2 { background: var(--mute); } .k3 { background: var(--brand); }
